@@ -1,12 +1,19 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:neutbo_mail/mail_api.dart';
 import 'package:neutbo_mail/main.dart';
+import 'package:neutbo_mail/mail_store.dart';
 
 void main() {
   testWidgets('登录、获取收件箱、读信、取消发信、确认发信、退出', (tester) async {
     var sent = 0;
+    var attachmentRequests = 0;
+    final attachmentResponse = Completer<Map<String, dynamic>>();
+    final readResponse = Completer<Map<String, dynamic>>();
+    final device = _RecordingDevice();
     final api = MailApi(
       transport: (method, uri, auth, data) async {
         expect(uri.scheme, 'https');
@@ -38,9 +45,12 @@ void main() {
             };
           case '/api/account/list':
           case '/api/my/external-mailboxes':
-          case '/api/email/attList':
             return {'code': 200, 'data': <Object>[]};
+          case '/api/email/attList':
+            attachmentRequests++;
+            return attachmentResponse.future;
           case '/api/email/read':
+            return readResponse.future;
           case '/api/logout':
             return {'code': 200};
           case '/api/email/list':
@@ -60,6 +70,10 @@ void main() {
                     'sendEmail': 'hello@example.com',
                     'text': '这是一封测试邮件',
                     'listText': '欢迎',
+                    'content':
+                        '<a href="https://verify.example/confirm?a=1&amp;b=2">'
+                        '<img alt="验证邮箱" src="https://images.example/button.png"></a>'
+                        '<a href="javascript:alert(1)">危险链接</a>',
                     'unread': 0,
                   },
                 ],
@@ -78,7 +92,7 @@ void main() {
         }
       },
     );
-    await tester.pumpWidget(NeutboMailApp(api: api));
+    await tester.pumpWidget(NeutboMailApp(api: api, device: device));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.byType(TextFormField).at(0),
@@ -89,8 +103,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('收件箱'), findsOneWidget);
     await tester.tap(find.text('欢迎使用'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('这是一封测试邮件'), findsOneWidget);
+    expect(attachmentRequests, 1);
+    final forward = find.widgetWithText(OutlinedButton, '转发');
+    expect(tester.widget<OutlinedButton>(forward).onPressed, isNull);
+    attachmentResponse.complete({'code': 200, 'data': <Object>[]});
+    await tester.pumpAndSettle();
+    expect(tester.widget<OutlinedButton>(forward).onPressed, isNotNull);
+    expect(find.text('危险链接'), findsNothing);
+    await tester.ensureVisible(find.text('验证邮箱'));
+    await tester.tap(find.text('验证邮箱'));
+    expect(device.opened?.toString(), 'https://verify.example/confirm?a=1&b=2');
+    readResponse.complete({'code': 200});
+    await tester.pumpAndSettle();
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.text('写邮件'));
@@ -148,4 +175,13 @@ void main() {
     await expectLater(api.inbox(account), throwsA(isA<MailError>()));
     expect(seen, [null, 'session', 'session']);
   });
+}
+
+class _RecordingDevice extends MemoryMailDevice {
+  Uri? opened;
+
+  @override
+  Future<void> openBrowser(Uri uri) async {
+    opened = uri;
+  }
 }

@@ -113,6 +113,7 @@ class MailMessage {
   bool unread, starred, summary;
 
   late final String plainBody = _plainBody();
+  late final List<({String label, Uri uri})> links = _links();
 
   String _plainBody() {
     if (body.trim().isNotEmpty || htmlBody.isEmpty) return body;
@@ -129,6 +130,47 @@ class MailMessage {
       paragraph.append(dom.Text('\n'));
     }
     return document.body?.text.trim() ?? '';
+  }
+
+  List<({String label, Uri uri})> _links() {
+    final links = <({String label, Uri uri})>[];
+    final seen = <Uri>{};
+
+    void add(String input, String label) {
+      final value = input.trim();
+      if (RegExp(r'[\x00-\x1f\x7f\\]').hasMatch(value)) return;
+      final uri = Uri.tryParse(value);
+      if (uri == null ||
+          uri.scheme != 'https' ||
+          uri.host.isEmpty ||
+          uri.userInfo.isNotEmpty ||
+          !seen.add(uri)) {
+        return;
+      }
+      links.add((label: nonempty(label, '打开邮件链接'), uri: uri));
+    }
+
+    if (htmlBody.isNotEmpty) {
+      final document = html.parse(htmlBody);
+      for (final element in document.querySelectorAll(
+        'script, style, head, template',
+      )) {
+        element.remove();
+      }
+      for (final anchor in document.querySelectorAll('a[href]')) {
+        final label = nonempty(
+          anchor.text.trim(),
+          anchor.querySelector('img[alt]')?.attributes['alt'] ?? '',
+        );
+        add(anchor.attributes['href']!, label);
+        if (links.length == 32) return links;
+      }
+    }
+    for (final match in RegExp(r'https://[^\s<>"，。；！？]+').allMatches(body)) {
+      add(match[0]!, '');
+      if (links.length == 32) break;
+    }
+    return links;
   }
 
   DateTime get timestamp {

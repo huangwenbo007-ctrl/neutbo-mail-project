@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
+
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:neutbo_mail/mail_api.dart';
 import 'package:neutbo_mail/mail_store.dart';
+import 'package:neutbo_mail/main.dart';
 
 const profile = {
   'code': 200,
@@ -17,6 +20,68 @@ const inbox = {
 };
 
 void main() {
+  testWidgets('Google 授权完成后，保存登录状态期间不会取消已建立的会话', (tester) async {
+    final api = _GoogleLoginApi();
+    final device = _PausedSessionDevice();
+    await tester.pumpWidget(NeutboMailApp(api: api, device: device));
+    await tester.pumpAndSettle();
+
+    final google = find.text('使用 Google 登录');
+    await tester.ensureVisible(google);
+    await tester.tap(google);
+    await tester.pump();
+    expect(find.text('取消 Google 登录'), findsOneWidget);
+
+    api.authorization.complete();
+    await tester.pump();
+    expect(device.writeStarted, isTrue);
+    expect(find.text('取消 Google 登录'), findsNothing);
+
+    device.allowWrite.complete();
+    await tester.pumpAndSettle();
+    expect(api.signedIn, isTrue);
+    expect(find.text('收件箱'), findsOneWidget);
+  });
+
+  test('刷新邮箱账号后，已移除账号的引用不能再请求邮件', () async {
+    var listed = true;
+    var inboxRequests = 0;
+    final api = MailApi(
+      transport: (method, uri, auth, body) async {
+        switch (uri.path) {
+          case '/api/login':
+            return {
+              'code': 200,
+              'data': {'token': 'fixture-session'},
+            };
+          case '/api/my/loginUserInfo':
+            return profile;
+          case '/api/account/list':
+            return {
+              'code': 200,
+              'data': [
+                if (listed) {'accountId': 7, 'email': 'alias@example.com'},
+              ],
+            };
+          case '/api/email/list':
+            inboxRequests++;
+            return inbox;
+          default:
+            throw StateError(uri.path);
+        }
+      },
+    );
+    final primary = await api.signIn('demo@example.com', 'test-only');
+    final alias = (await api.aliases()).firstWhere((item) => item.id == 7);
+    await api.inbox(alias);
+    listed = false;
+    expect(await api.aliases(), [primary]);
+    await expectLater(api.inbox(alias), throwsA(isA<MailError>()));
+    expect(inboxRequests, 1);
+    await api.inbox(primary);
+    expect(inboxRequests, 2);
+  });
+
   test('草稿按账号隔离并保留待确认的发信状态', () async {
     final device = MemoryMailDevice();
     final first = MailStore(device, 'server-A:user:1');
@@ -188,4 +253,50 @@ void main() {
       throwsA(isA<MailError>()),
     );
   });
+}
+
+class _GoogleLoginApi extends MailApi {
+  _GoogleLoginApi()
+    : super(
+        transport: (method, uri, auth, body) async {
+          return switch (uri.path) {
+            '/api/login' => {
+              'code': 200,
+              'data': {'token': 'fixture-google-session'},
+            },
+            '/api/my/loginUserInfo' => profile,
+            '/api/account/list' || '/api/my/external-mailboxes' => {
+              'code': 200,
+              'data': <Object>[],
+            },
+            '/api/email/list' => inbox,
+            _ => throw StateError(uri.path),
+          };
+        },
+      );
+
+  final authorization = Completer<void>();
+
+  @override
+  Future<MailAccount> signInWithGoogle(
+    Future<void> Function(Uri uri) openBrowser,
+    Future<void> cancelled,
+  ) async {
+    await authorization.future;
+    return signIn('demo@example.com', 'test-only');
+  }
+}
+
+class _PausedSessionDevice extends MemoryMailDevice {
+  final allowWrite = Completer<void>();
+  bool writeStarted = false;
+
+  @override
+  Future<void> write(String key, Uint8List bytes) async {
+    if (key.endsWith(':session:active')) {
+      writeStarted = true;
+      await allowWrite.future;
+    }
+    await super.write(key, bytes);
+  }
 }

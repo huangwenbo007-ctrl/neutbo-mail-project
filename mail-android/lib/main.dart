@@ -172,6 +172,9 @@ class _SessionScreenState extends State<_SessionScreen> {
             )
           : await widget.api.signIn(email.text.trim(), password.text);
       if (!mounted || cancel?.isCompleted == true) return;
+      if (cancel != null) {
+        setState(() => googleCancel = null);
+      }
       final token = widget.api.session;
       var storageFailed = false;
       try {

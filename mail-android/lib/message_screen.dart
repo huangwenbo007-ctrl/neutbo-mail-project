@@ -28,7 +28,7 @@ class _MessageScreenState extends State<MessageScreen> {
   MailMessage? mail;
   List<MailAttachment> attachments = [];
   String? error, attachmentError;
-  bool loading = true, actionBusy = false;
+  bool loading = true, actionBusy = false, markingRead = false;
 
   @override
   void initState() {
@@ -37,6 +37,9 @@ class _MessageScreenState extends State<MessageScreen> {
   }
 
   MailMessage get current => mail ?? widget.message;
+  bool attachmentsLoading = false;
+  bool get canForward =>
+      !actionBusy && !attachmentsLoading && attachmentError == null;
 
   void _notice(String message) {
     if (mounted) {
@@ -56,20 +59,10 @@ class _MessageScreenState extends State<MessageScreen> {
       setState(() {
         mail = item;
         loading = false;
+        markingRead = item.unread && !item.sent;
       });
-      if (item.unread && !item.sent) {
-        try {
-          await widget.source.markRead(item, true);
-          item.unread = false;
-          widget.message.unread = false;
-        } on MailError {
-          // The message is still readable if updating its flag failed.
-        }
-      }
-      if (mounted) {
-        setState(() {});
-        await _attachments();
-      }
+      unawaited(_attachments());
+      if (markingRead) unawaited(_markReadOnOpen(item));
     } catch (failure) {
       if (mounted) {
         setState(() {
@@ -80,7 +73,21 @@ class _MessageScreenState extends State<MessageScreen> {
     }
   }
 
+  Future<void> _markReadOnOpen(MailMessage item) async {
+    try {
+      await widget.source.markRead(item, true);
+      item.unread = false;
+      widget.message.unread = false;
+    } catch (_) {
+      // A failed flag update must not block the body or attachments.
+    } finally {
+      if (mounted) setState(() => markingRead = false);
+    }
+  }
+
   Future<void> _attachments() async {
+    if (attachmentsLoading) return;
+    setState(() => attachmentsLoading = true);
     try {
       final items = await widget.source.attachments(current);
       if (mounted) {
@@ -91,6 +98,8 @@ class _MessageScreenState extends State<MessageScreen> {
       }
     } catch (_) {
       if (mounted) setState(() => attachmentError = '附件列表暂时不可用。');
+    } finally {
+      if (mounted) setState(() => attachmentsLoading = false);
     }
   }
 
@@ -132,7 +141,7 @@ class _MessageScreenState extends State<MessageScreen> {
   }
 
   Future<void> _compose({bool all = false, bool forward = false}) async {
-    if (actionBusy || mail == null) return;
+    if (actionBusy || mail == null || forward && !canForward) return;
     final accountKey = current.accountId > 0
         ? 'neutbo:${current.accountId}'
         : widget.source.key;
@@ -247,10 +256,15 @@ class _MessageScreenState extends State<MessageScreen> {
               if (!item.sent)
                 PopupMenuItem(
                   value: 'read',
+                  enabled: !markingRead,
                   child: Text(item.unread ? '标为已读' : '标为未读'),
                 ),
               const PopupMenuItem(value: 'all', child: Text('回复全部')),
-              const PopupMenuItem(value: 'forward', child: Text('转发')),
+              PopupMenuItem(
+                value: 'forward',
+                enabled: canForward,
+                child: const Text('转发'),
+              ),
               const PopupMenuItem(value: 'delete', child: Text('删除')),
             ],
           ),
@@ -308,6 +322,25 @@ class _MessageScreenState extends State<MessageScreen> {
                     nonempty(item.plainBody, '（这封邮件没有可显示的正文）'),
                     style: theme.textTheme.bodyLarge?.copyWith(height: 1.55),
                   ),
+                  for (final link in item.links)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.open_in_new),
+                      title: Text(
+                        link.label,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(link.uri.host),
+                      onTap: actionBusy
+                          ? null
+                          : () => unawaited(
+                              _action(
+                                () => widget.store.device.openBrowser(link.uri),
+                              ),
+                            ),
+                    ),
+                  if (attachmentsLoading) const LinearProgressIndicator(),
                   if (attachmentError != null)
                     TextButton(
                       onPressed: _attachments,
@@ -375,9 +408,7 @@ class _MessageScreenState extends State<MessageScreen> {
                       label: const Text('回复全部'),
                     ),
                     OutlinedButton.icon(
-                      onPressed: actionBusy
-                          ? null
-                          : () => _compose(forward: true),
+                      onPressed: canForward ? () => _compose(forward: true) : null,
                       icon: const Icon(Icons.forward),
                       label: const Text('转发'),
                     ),

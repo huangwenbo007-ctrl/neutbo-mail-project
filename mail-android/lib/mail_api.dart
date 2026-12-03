@@ -255,10 +255,12 @@ class MailApi {
 
   Future<List<MailAccount>> aliases() async {
     if (!signedIn) throw _expired;
+    final generation = _generation;
     final loaded = <int, MailAccount>{_account!.id: _account!};
     final query = <String, String>{'size': '30'};
     while (true) {
       final data = await _call('GET', 'account/list', query: query);
+      if (_generation != generation) throw _expired;
       if (data is! List) throw const MailError('邮箱账号响应格式不正确。');
       for (final row in data) {
         final account = MailAccount.fromRow(row);
@@ -278,7 +280,9 @@ class MailApi {
         ..['accountId'] = '${last['accountId']}'
         ..['lastSort'] = '${last['sort']}';
     }
-    _aliases.addAll(loaded);
+    _aliases
+      ..clear()
+      ..addAll(loaded);
     return loaded.values.toList();
   }
 
