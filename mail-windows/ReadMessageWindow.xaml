@@ -40,8 +40,13 @@
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="AttachmentSelection_Changed"/>
       </DockPanel>
     </Expander>
-    <TextBox x:Name="ReadBody" Text="正在读取正文…" Margin="16,10" Padding="0,4,7,4" BorderThickness="0"
-             IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
-             FontSize="15" AutomationProperties.Name="邮件正文"/>
+    <DockPanel>
+      <StackPanel x:Name="ReadLinkPanel" DockPanel.Dock="Top" Visibility="Collapsed" Margin="16,8,16,3"/>
+      <Grid x:Name="ReadRenderHost">
+        <TextBox x:Name="ReadBody" Text="正在读取正文…" Margin="16,10" Padding="0,4,7,4" BorderThickness="0"
+               IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
+               FontSize="15" AutomationProperties.Name="邮件正文"/>
+      </Grid>
+    </DockPanel>
   </DockPanel>
 </Window>

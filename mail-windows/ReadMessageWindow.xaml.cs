@@ -11,6 +11,7 @@ internal partial class ReadMessageWindow : Window
     private readonly Action<MailMessage, bool> openComposer;
     private readonly CancellationTokenSource lifetime;
     private readonly CancellationToken token;
+    private readonly RichMailReader richReader;
     private MailMessage? message;
     private bool saving;
     internal event EventHandler? MarkedRead;
@@ -26,6 +27,7 @@ internal partial class ReadMessageWindow : Window
         token = lifetime.Token;
 
         InitializeComponent();
+        richReader = new RichMailReader(ReadRenderHost, ReadBody, ReadLinkPanel);
         Title = summary.SubjectLine + " - Neutbo Mail";
         ReadSubject.Text = summary.SubjectLine;
         ReadAccount.Text = "邮箱  " + source.Account.Email;
@@ -35,6 +37,7 @@ internal partial class ReadMessageWindow : Window
         Loaded += async (_, _) => await LoadAsync();
         Closed += (_, _) =>
         {
+            richReader.Dispose();
             lifetime.Cancel();
             lifetime.Dispose();
         };
@@ -74,6 +77,7 @@ internal partial class ReadMessageWindow : Window
     private void Display(MailMessage detail)
     {
         message = detail;
+        richReader.Show(detail);
         ReadBody.Text = string.IsNullOrWhiteSpace(detail.Body) ? "这封邮件没有可显示的文本正文。" : detail.Body;
         ReadReply.IsEnabled = DesktopMailActions.CanReply(detail);
         ReadForward.IsEnabled = true;
