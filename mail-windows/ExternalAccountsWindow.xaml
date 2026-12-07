@@ -4,10 +4,13 @@
         Title="外部邮箱 · Neutbo Mail" Icon="Brand/NeutboMail.ico"
         Width="790" Height="650" MinWidth="690" MinHeight="580"
         WindowStartupLocation="CenterOwner" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14"
-        Foreground="{StaticResource Ink}" Background="White" UseLayoutRounding="True">
+        Foreground="{StaticResource Ink}" Background="{StaticResource Chrome}" UseLayoutRounding="True">
   <DockPanel Margin="24">
     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,16">
-      <TextBlock Text="外部邮箱" FontSize="28" FontWeight="Bold"/>
+      <StackPanel Orientation="Horizontal">
+        <Image Source="{StaticResource NeutboBird}" Width="28" Height="28" Margin="0,0,8,0"/>
+        <TextBlock Text="外部邮箱" FontSize="24" FontWeight="SemiBold"/>
+      </StackPanel>
       <TextBlock Text="邮箱配置同步到 Cloudflare，授权凭证保存在此电脑。" Margin="0,7,0,0"
                  Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
     </StackPanel>
@@ -37,6 +40,12 @@
       </DockPanel>
       <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="Editor">
+          <UniformGrid x:Name="QuickConnect" Columns="2" Margin="0,0,0,10">
+            <Button Content="Gmail" Tag="gmail" Click="QuickConnect_Click" MinHeight="40" Margin="0,0,8,8"/>
+            <Button Content="Outlook.com" Tag="outlook" Click="QuickConnect_Click" MinHeight="40" Margin="0,0,0,8"/>
+            <Button Content="QQ 邮箱" Tag="qq" Click="QuickConnect_Click" MinHeight="40" Margin="0,0,8,0"/>
+            <Button Content="163 邮箱" Tag="netease" Click="QuickConnect_Click" MinHeight="40"/>
+          </UniformGrid>
           <Label Content="邮箱服务" Target="{Binding ElementName=ProviderBox}" Padding="0,0,0,4"/>
           <ComboBox x:Name="ProviderBox" SelectedValuePath="Tag" SelectedIndex="0" MinHeight="38"
                     SelectionChanged="Provider_Changed" VerticalContentAlignment="Center" Padding="8,5">
@@ -45,7 +54,7 @@
             <ComboBoxItem Tag="gmail" Content="Gmail"/>
             <ComboBoxItem Tag="outlook" Content="Outlook.com"/>
           </ComboBox>
-          <Label Content="邮箱地址" Target="{Binding ElementName=AddressInput}" Padding="0,10,0,4"/>
+          <Label x:Name="AddressLabel" Content="邮箱地址" Target="{Binding ElementName=AddressInput}" Padding="0,10,0,4"/>
           <TextBox x:Name="AddressInput" MaxLength="254"/>
           <Label Content="显示名称（可选）" Target="{Binding ElementName=NameInput}" Padding="0,10,0,4"/>
           <TextBox x:Name="NameInput" MaxLength="64"/>
@@ -55,7 +64,7 @@
             <ComboBox x:Name="GmailMethodBox" SelectedIndex="0" SelectedValuePath="Tag" MinHeight="38"
                       SelectionChanged="GmailMethod_Changed" VerticalContentAlignment="Center" Padding="8,5">
               <ComboBoxItem Tag="password" Content="使用应用专用密码"/>
-              <ComboBoxItem Tag="oauth" Content="使用自己的 Google 桌面应用授权"/>
+              <ComboBoxItem Tag="oauth" Content="在浏览器中使用 Google 授权"/>
             </ComboBox>
           </StackPanel>
           <StackPanel x:Name="CodePanel">

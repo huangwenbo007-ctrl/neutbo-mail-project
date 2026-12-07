@@ -19,6 +19,16 @@ public partial class ExternalAccountsWindow : Window
     private ExternalMailboxConfig? selectedConfig;
     private bool UsesBrowserAuthorization => ProviderBox.SelectedValue is "outlook" ||
         (ProviderBox.SelectedValue is "gmail" && GmailMethodBox.SelectedValue is "oauth");
+    private static string DefaultClientId(string provider) => ConfigValue(provider == "gmail"
+        ? "NEUTBO_GMAIL_DESKTOP_CLIENT_ID" : "NEUTBO_OUTLOOK_CLIENT_ID");
+    private static string ConfigValue(string name) => Environment.GetEnvironmentVariable(name)?.Trim() ?? "";
+    private static string DefaultGoogleSecret => ConfigValue("NEUTBO_GMAIL_DESKTOP_CLIENT_SECRET");
+    private static bool HasDefaultAuthorization(string provider) => provider switch
+    {
+        "gmail" => DefaultClientId(provider).Length != 0 && DefaultGoogleSecret.Length != 0,
+        "outlook" => Guid.TryParse(DefaultClientId(provider), out _),
+        _ => false
+    };
     private readonly HashSet<string> reconnected = new(StringComparer.Ordinal);
     internal IReadOnlySet<string> Reconnected => reconnected;
 
@@ -65,13 +75,15 @@ public partial class ExternalAccountsWindow : Window
         selectedConfig = entry?.Config;
         var saved = selectedConfig != null ? ReadCredential(selectedConfig) : null;
         ProviderBox.SelectedValue = selectedConfig?.Provider ?? "qq";
-        GmailMethodBox.SelectedValue = selectedConfig != null && saved?.UsesOAuth(selectedConfig) == true ? "oauth" : "password";
+        GmailMethodBox.SelectedValue = (selectedConfig != null && saved?.UsesOAuth(selectedConfig) == true) ||
+            (saved == null && HasDefaultAuthorization("gmail")) ? "oauth" : "password";
         CodeInput.Clear();
         SecretInput.Clear();
         ClientInput.Text = saved?.ClientId ?? "";
         AddressInput.Text = selectedConfig?.Email ?? "";
         NameInput.Text = selectedConfig?.Name ?? "";
         ProviderBox.IsEnabled = selectedConfig == null;
+        QuickConnect.Visibility = selectedConfig == null ? Visibility.Visible : Visibility.Collapsed;
         AddressInput.IsReadOnly = selectedConfig != null;
         RemoveButton.Visibility = selectedConfig == null ? Visibility.Collapsed : Visibility.Visible;
         TestConnectionButton.Visibility = saved == null ? Visibility.Collapsed : Visibility.Visible;
@@ -85,7 +97,26 @@ public partial class ExternalAccountsWindow : Window
     {
         Accounts.SelectedItem = null;
         SetEditor(null);
-        AddressInput.Focus();
+        if (QuickConnect.Children[0] is Button firstProvider) firstProvider.Focus();
+    }
+
+    private async void QuickConnect_Click(object sender, RoutedEventArgs e)
+    {
+        if (operation != null || selectedConfig != null || sender is not Button { Tag: string provider })
+            return;
+        ProviderBox.SelectedValue = provider;
+        bool automatic = HasDefaultAuthorization(provider);
+        if (provider == "gmail") GmailMethodBox.SelectedValue = automatic ? "oauth" : "password";
+        if (automatic)
+        {
+            await ConnectAsync();
+            return;
+        }
+
+        if (ProviderHelpLink.NavigateUri is { } setup && OpenProviderPage(setup))
+            Notice.Text = provider == "outlook"
+                ? "已打开 Outlook IMAP 设置。返回后可继续配置应用客户端 ID。"
+                : "请在官方页面生成授权码或应用专用密码，再返回这里连接。";
     }
 
     private void Provider_Changed(object sender, SelectionChangedEventArgs e)
@@ -114,7 +145,10 @@ public partial class ExternalAccountsWindow : Window
         bool delegated = UsesBrowserAuthorization;
         GmailMethodPanel.Visibility = google ? Visibility.Visible : Visibility.Collapsed;
         CodePanel.Visibility = delegated ? Visibility.Collapsed : Visibility.Visible;
-        OAuthPanel.Visibility = delegated ? Visibility.Visible : Visibility.Collapsed;
+        bool automatic = delegated && HasDefaultAuthorization(provider);
+        OAuthPanel.Visibility = delegated && !automatic ? Visibility.Visible : Visibility.Collapsed;
+        AddressLabel.Visibility = AddressInput.Visibility = automatic && selectedConfig == null ? Visibility.Collapsed : Visibility.Visible;
+        SaveButton.Visibility = automatic && selectedConfig == null ? Visibility.Collapsed : Visibility.Visible;
         GmailSecretPanel.Visibility = google ? Visibility.Visible : Visibility.Collapsed;
         CodeLabel.Content = google ? "Google 应用专用密码" : "客户端授权码";
         CodeHint.Text = google
@@ -123,30 +157,45 @@ public partial class ExternalAccountsWindow : Window
         ClientLabel.Content = google ? "Google 桌面客户端 ID" : "Microsoft Entra 应用客户端 ID";
         OAuthHint.Text = google ? "使用 Google Cloud 的桌面应用客户端，并允许访问 Gmail 邮件。"
             : "在 Outlook 网页启用 IMAP。Entra 应用需支持个人 Microsoft 账号，桌面重定向地址为 http://localhost。";
-        ProviderHelp.Visibility = google || provider == "outlook" ? Visibility.Visible : Visibility.Collapsed;
+        ProviderHelp.Visibility = Visibility.Visible;
         ProviderHelpLink.NavigateUri = provider switch
         {
             "gmail" when delegated => new Uri("https://developers.google.com/identity/protocols/oauth2/native-app"),
-            "gmail" => new Uri("https://support.google.com/accounts/answer/185833?hl=zh-Hans"),
-            "outlook" => new Uri("https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com"),
+            "gmail" => new Uri("https://myaccount.google.com/apppasswords"),
+            "outlook" => new Uri("https://outlook.live.com/mail/options/mail/accounts/popImap?prompt=select_account"),
+            "qq" => new Uri("https://mail.qq.com/"),
+            "netease" => new Uri("https://mail.163.com/"),
             _ => null
         };
-        ProviderHelpText.Text = google ? (delegated ? "查看 Google 桌面授权要求" : "查看如何生成应用专用密码")
-            : "查看 Outlook IMAP 设置";
-        ConnectButton.Content = delegated ? "在浏览器中授权" : "验证并连接";
+        ProviderHelpText.Text = google ? (delegated ? "查看 Google 桌面授权要求" : "打开 Google 应用专用密码")
+            : provider == "outlook" ? "打开 Outlook IMAP 设置" : "打开官方邮箱获取授权码";
+        ConnectButton.Content = delegated ? (google ? "连接 Gmail" : "连接 Outlook") : "验证并连接";
     }
 
     private void ProviderHelp_Click(object sender, RequestNavigateEventArgs e)
     {
         e.Handled = true;
-        try { Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true })?.Dispose(); }
-        catch (System.ComponentModel.Win32Exception) { Notice.Text = "无法打开默认浏览器。"; }
+        OpenProviderPage(e.Uri);
     }
 
-    private ExternalMailboxConfig ReadForm()
+    private bool OpenProviderPage(Uri uri)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+            return true;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            Notice.Text = "无法打开默认浏览器。";
+            return false;
+        }
+    }
+
+    private ExternalMailboxConfig ReadForm(string? authorizedAddress = null)
     {
         var provider = ProviderBox.SelectedValue as string ?? "";
-        var address = AddressInput.Text.Trim().ToLowerInvariant();
+        var address = (authorizedAddress ?? AddressInput.Text).Trim().ToLowerInvariant();
         var suffix = address.Split('@').Last();
         if (!MailAddress.TryCreate(address, out var parsed) || parsed.Address != address || (provider switch
         {
@@ -167,27 +216,40 @@ public partial class ExternalAccountsWindow : Window
         Notice.Text = "配置已同步到云端。";
     });
 
-    private async void Connect_Click(object sender, RoutedEventArgs e) => await RunAsync(async ct =>
+    private async void Connect_Click(object sender, RoutedEventArgs e) => await ConnectAsync();
+
+    private Task ConnectAsync() => RunAsync(async ct =>
     {
-        var row = ReadForm();
+        ExternalMailboxConfig row;
         ExternalCredential credential;
         ExternalOAuthGrant? grant = null;
         if (UsesBrowserAuthorization)
         {
-            var id = ClientInput.Text.Trim();
-            var secret = SecretInput.Password.Trim();
-            if (row.Provider == "gmail" && secret.Length == 0 && selectedConfig != null)
+            var provider = ProviderBox.SelectedValue as string ?? "";
+            bool automatic = HasDefaultAuthorization(provider);
+            var id = automatic ? DefaultClientId(provider) : ClientInput.Text.Trim();
+            var secret = automatic && provider == "gmail" ? DefaultGoogleSecret : SecretInput.Password.Trim();
+            if (provider == "gmail" && secret.Length == 0 && selectedConfig != null)
                 secret = ReadCredential(selectedConfig)?.ClientSecret ?? "";
-            if (row.Provider == "gmail" && (id.Length == 0 || secret.Length == 0))
+            if (provider == "gmail" && (id.Length == 0 || secret.Length == 0))
                 throw new MailApiException("请填写 Google 桌面应用的客户端 ID 和密钥。也可以选择应用专用密码。", 400);
-            if (row.Provider == "outlook" && !Guid.TryParse(id, out _))
+            if (provider == "outlook" && !Guid.TryParse(id, out _))
                 throw new MailApiException("请输入支持个人 Microsoft 账号的 Entra 应用客户端 ID。", 400);
             Notice.Text = "请在浏览器中完成授权。";
-            grant = await oauth.AuthorizeAsync(row.Provider, row.Email, id, secret, ct);
+            var emailHint = automatic && selectedConfig == null ? "" : AddressInput.Text.Trim();
+            if (emailHint.Length != 0) ReadForm();
+            grant = await oauth.AuthorizeAsync(provider, emailHint, id, secret, ct);
+            if (emailHint.Length == 0 && grant.MailboxAddress == null)
+                throw new MailApiException("未能从授权结果识别邮箱地址，请换用个人邮箱账号重试。", 422);
+            row = ReadForm(emailHint.Length == 0 ? grant.MailboxAddress : emailHint);
+            if (grant.MailboxAddress is { } grantedAddress &&
+                !string.Equals(grantedAddress, row.Email, StringComparison.OrdinalIgnoreCase))
+                throw new MailApiException("浏览器授权的邮箱与要连接的邮箱不同。请选择正确账号。", 422);
             credential = new ExternalCredential(null, id, string.IsNullOrEmpty(secret) ? null : secret, grant.RefreshToken);
         }
         else
         {
+            row = ReadForm();
             var code = ExternalCredential.ReadAppPassword(row.Provider, CodeInput.Password);
             credential = new ExternalCredential(code, null, null, null);
         }

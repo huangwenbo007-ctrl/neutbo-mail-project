@@ -12,6 +12,8 @@
       <StackPanel Orientation="Horizontal">
         <Button x:Name="ReadReply" Style="{StaticResource CommandButton}" Content="回复" Click="Reply_Click" IsEnabled="False"/>
         <Button x:Name="ReadForward" Style="{StaticResource CommandButton}" Content="转发" Click="Forward_Click" IsEnabled="False"/>
+        <Button x:Name="ReadTranslate" Style="{StaticResource CommandButton}" Content="翻译成中文"
+                ToolTip="将英文正文在本机翻译成中文" Click="TranslateMail_Click" IsEnabled="False"/>
         <Button x:Name="ReadCopy" Style="{StaticResource CommandButton}" Content="复制发件地址" Click="Copy_Click" IsEnabled="False"/>
       </StackPanel>
     </Border>

@@ -90,7 +90,7 @@
   </Window.Resources>
   <Grid>
     <Grid x:Name="LoginView" Background="{StaticResource Panel}">
-      <Grid Width="688" MinHeight="340" HorizontalAlignment="Center" VerticalAlignment="Center">
+      <Grid Width="720" MinHeight="340" HorizontalAlignment="Center" VerticalAlignment="Center">
         <Border x:Name="LoginCard" CornerRadius="{StaticResource PaneRadius}"
                 Background="{StaticResource Surface}" IsHitTestVisible="False">
           <Border.Effect>
@@ -98,14 +98,14 @@
           </Border.Effect>
         </Border>
         <Grid>
-          <Grid.ColumnDefinitions><ColumnDefinition Width="254"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="260"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
           <Border Background="{StaticResource BrandPanel}" CornerRadius="16,0,0,16" Padding="28,30,28,26">
             <Grid>
               <StackPanel VerticalAlignment="Top">
                 <Image Width="57" Height="57" Source="{StaticResource NeutboBird}" HorizontalAlignment="Left"/>
                 <TextBlock Text="Neutbo Mail" FontSize="27" FontWeight="SemiBold" Margin="0,13,0,0"
                            Foreground="{StaticResource OnAccent}"/>
-                <TextBlock x:Name="LoginEdition" Text="Windows 邮箱" Foreground="#C3D3F1" FontSize="13" Margin="0,4,0,0"/>
+                <TextBlock x:Name="LoginEdition" Foreground="#C3D3F1" FontSize="13" Margin="0,4,0,0"/>
               </StackPanel>
               <Viewbox Width="134" Height="87" HorizontalAlignment="Right" VerticalAlignment="Bottom" IsHitTestVisible="False">
                 <Canvas Width="140" Height="91">
@@ -137,9 +137,9 @@
               </TextBlock.Style>
             </TextBlock>
             <Button x:Name="LoginButton" Style="{StaticResource PrimaryButton}" Content="登录" HorizontalContentAlignment="Center"
-                    HorizontalAlignment="Stretch" MinHeight="41" Margin="0,18,0,0" IsDefault="True" Click="SignIn_Click"/>
+                    HorizontalAlignment="Stretch" MinHeight="44" Margin="0,18,0,0" IsDefault="True" Click="SignIn_Click"/>
             <Button x:Name="GoogleSignInButton" Style="{StaticResource CommandButton}" Content="使用 Google 登录"
-                    HorizontalContentAlignment="Center" HorizontalAlignment="Stretch" MinHeight="41" Margin="0,10,0,0"
+                    HorizontalContentAlignment="Center" HorizontalAlignment="Stretch" MinHeight="44" Margin="0,10,0,0"
                     Click="GoogleSignIn_Click"/>
           </StackPanel>
         </Grid>
@@ -232,6 +232,10 @@
             </StackPanel>
           </Border>
           <StackPanel Margin="8,10,8,0">
+            <StackPanel Orientation="Horizontal" Margin="4,0,0,10">
+              <Image Source="{StaticResource NeutboBird}" Width="28" Height="28" Margin="0,0,8,0"/>
+              <TextBlock Text="Neutbo Mail" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </StackPanel>
             <ComboBox x:Name="MailboxPicker" SelectionChanged="Mailbox_Changed" TextSearch.TextPath="Label"
                       Height="31" Margin="0,0,0,5" Padding="6,4" AutomationProperties.Name="切换邮箱"
                       ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}}">
@@ -496,6 +500,8 @@
                     <Grid x:Name="ReaderActions" Grid.Row="1" Grid.ColumnSpan="2">
                       <WrapPanel x:Name="ReaderMessageActions">
                         <Button x:Name="StarButton" Style="{StaticResource CommandButton}" Content="加星标" Click="Star_Click"/>
+                        <Button x:Name="TranslateButton" Style="{StaticResource CommandButton}" Content="翻译成中文"
+                                ToolTip="将英文正文在本机翻译成中文" Click="TranslateMail_Click" IsEnabled="False"/>
                         <Button x:Name="CopySenderButton" Style="{StaticResource CommandButton}" Content="复制发件地址" Click="CopySender_Click"/>
                       </WrapPanel>
                       <StackPanel x:Name="DraftActions" Orientation="Horizontal" Visibility="Collapsed">

@@ -3,6 +3,14 @@ using System.Net.Http;
 using System.Text;
 using NeutboMail;
 
+if (args.Contains("--check-bundled-translation"))
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+    var result = await MailTranslationView.TranslateAsync("Your order has been shipped.", timeout.Token);
+    if (!result.Contains("订单")) throw new InvalidOperationException("The bundled model did not produce Chinese.");
+    Console.WriteLine("PASS Embedded translation: " + result);
+}
+
 var verificationMessage = new MailMessage
 {
     Text = "Verify your email address by clicking below.",
@@ -80,6 +88,28 @@ await DesktopLoginTests.UnavailableServerDoesNotOpenBrowserAsync();
 Console.WriteLine("PASS When the server cannot start Google sign-in, password login remains available.");
 await DesktopLoginTests.CancellingGoogleSignInClosesTheListenerAsync();
 Console.WriteLine("PASS Cancelling Google sign-in closes its loopback listener.");
+
+MailboxIdentityMatchesProviderSession();
+Console.WriteLine("PASS Browser mailbox identity is pinned to issuer, client, nonce and token validity.");
+
+static void MailboxIdentityMatchesProviderSession()
+{
+    string Fixture(object claims) => "header." + Convert.ToBase64String(
+        System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(claims)).TrimEnd('=').Replace('+', '-').Replace('/', '_') + ".signature";
+    var exp = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds();
+    var google = Fixture(new { iss = "https://accounts.google.com", aud = "gmail-client", nonce = "current",
+        email = "person@gmail.com", email_verified = true, exp });
+    var outlook = Fixture(new { iss = "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+        aud = "outlook-client", nonce = "current", preferred_username = "person@outlook.com", exp });
+    var unverified = Fixture(new { iss = "https://accounts.google.com", aud = "gmail-client", nonce = "current",
+        email = "person@gmail.com", email_verified = false, exp });
+    if (ExternalOAuth.ReadMailboxAddress(google, true, "gmail-client", "current") != "person@gmail.com" ||
+        ExternalOAuth.ReadMailboxAddress(outlook, false, "outlook-client", "current") != "person@outlook.com" ||
+        ExternalOAuth.ReadMailboxAddress(google, true, "gmail-client", "previous") != null ||
+        ExternalOAuth.ReadMailboxAddress(outlook, false, "wrong-client", "current") != null ||
+        ExternalOAuth.ReadMailboxAddress(unverified, true, "gmail-client", "current") != null)
+        throw new InvalidOperationException("Unexpected external mailbox identity.");
+}
 
 static async Task RefreshRecoversFromTransientCredentialStoreErrorAsync()
 {

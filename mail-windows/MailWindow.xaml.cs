@@ -28,6 +28,7 @@ public partial class MailWindow : Window
     private Dictionary<string, LinkedMailbox> linkedMailboxes = new(StringComparer.Ordinal);
     private UnifiedInbox? unifiedInbox;
     private readonly RichMailReader richReader;
+    private readonly MailTranslationView translationView;
     private MailMessage? openedMessage;
     private bool settingMailboxPicker;
     private int mailboxRequest;
@@ -62,7 +63,8 @@ public partial class MailWindow : Window
         layout = layoutStore.Load();
         InitializeComponent();
         richReader = new RichMailReader(MessageRenderHost, MessageBody, MessageLinkPanel);
-        Closed += (_, _) => richReader.Dispose();
+        translationView = new MailTranslationView(TranslateButton, MessageBody, richReader, value => MailboxStatus.Text = value);
+        Closed += (_, _) => { translationView.SetMessage(null); richReader.Dispose(); };
         if (MailApi.IsPreview)
         {
             Title = "Neutbo Mail 测试版";
@@ -551,6 +553,7 @@ public partial class MailWindow : Window
     {
         messageLoad?.Cancel();
         openedMessage = null;
+        translationView?.SetMessage(null);
         var message = SingleSelection as MailMessage;
         UpdateStarButton();
         var draft = SingleSelection as MailDraft;
@@ -660,6 +663,7 @@ public partial class MailWindow : Window
             ? $"{message.DateLabel}  ·  {message.FolderLabel}" : message.DateLabel;
         SetReadingMailbox(message);
         richReader.Show(message);
+        translationView.SetMessage(message);
         MessageBody.Text = string.IsNullOrWhiteSpace(message.Body) ? "这封邮件没有可显示的文本正文。" : message.Body;
         MessageBody.ScrollToHome();
         var attachments = message.AttList?.Where(file => file.Type == 0).ToArray() ?? [];
@@ -669,6 +673,8 @@ public partial class MailWindow : Window
         AttachmentArea.Visibility = attachments.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         UpdateDesktopCommands();
     }
+
+    private async void TranslateMail_Click(object sender, RoutedEventArgs e) => await translationView.ToggleAsync();
 
     private void SetReadingMailbox(MailMessage? message)
     {

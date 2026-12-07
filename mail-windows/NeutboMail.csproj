@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NeutboMail</AssemblyName>
-    <Version>0.8.5-preview.2</Version>
+    <Version>0.8.5</Version>
     <Title>Neutbo Mail</Title>
     <ApplicationIcon>Brand\NeutboMail.ico</ApplicationIcon>
   </PropertyGroup>
@@ -19,5 +19,9 @@
     <AssemblyMetadata Include="MailServerOrigin" Value="$(MailServerOrigin)" Condition="'$(MailServerOrigin)' != ''" />
     <Compile Remove="tests/**/*.cs" />
     <Resource Include="Brand\NeutboMail.ico" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TranslationBundle)' != ''">
+    <EmbeddedResource Include="$(TranslationBundle)" LogicalName="NeutboMail.Translation.zip" />
   </ItemGroup>
 </Project>
