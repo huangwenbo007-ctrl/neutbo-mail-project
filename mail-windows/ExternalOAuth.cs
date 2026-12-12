@@ -1,9 +1,5 @@
-using System.Diagnostics;
-using System.IO;
-using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -11,7 +7,11 @@ using System.Text.Json.Serialization;
 
 namespace NeutboMail;
 
-internal sealed record ExternalOAuthGrant(string AccessToken, string RefreshToken, DateTimeOffset ExpiresAt);
+internal sealed record ExternalOAuthGrant(string AccessToken, string RefreshToken, DateTimeOffset ExpiresAt)
+{
+    public string? MailboxAddress { get; init; }
+    public override string ToString() => nameof(ExternalOAuthGrant);
+}
 
 internal sealed class ExternalOAuth
 {
@@ -24,18 +24,13 @@ internal sealed class ExternalOAuth
     internal ExternalOAuth(HttpClient? http = null, Action<Uri>? openBrowser = null)
     {
         this.http = http ?? DefaultHttp;
-        this.openBrowser = openBrowser ?? (url =>
-        {
-            try { Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true })?.Dispose(); }
-            catch (System.ComponentModel.Win32Exception)
-            { throw new MailApiException("无法打开默认浏览器。请检查 Windows 浏览器设置。", 503); }
-        });
+        this.openBrowser = openBrowser ?? LoopbackAuthorization.OpenBrowser;
     }
 
     private static Provider GetProvider(string provider) => provider switch
     {
         "gmail" => new("https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token",
-            "https://mail.google.com/", "127.0.0.1", true),
+            "https://mail.google.com/ openid email", "127.0.0.1", true),
         "outlook" => new("https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
             "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
             "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access",
@@ -43,37 +38,39 @@ internal sealed class ExternalOAuth
         _ => throw new MailApiException("此邮箱服务不支持浏览器授权。", 400)
     };
 
+    private const string MicrosoftIdentityScope = "openid email profile";
+
     public async Task<ExternalOAuthGrant> AuthorizeAsync(string provider, string email, string clientId,
         string? clientSecret, CancellationToken ct)
     {
         var settings = GetProvider(provider);
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
+        using var listener = new LoopbackAuthorization(settings.RedirectHost);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromMinutes(3));
-        try
+        var redirect = listener.RedirectUri;
+        string verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
+        string state = Base64Url(RandomNumberGenerator.GetBytes(32));
+        string nonce = Base64Url(RandomNumberGenerator.GetBytes(32));
+        var parameters = new Dictionary<string, string>
         {
-            var redirect = new UriBuilder("http", settings.RedirectHost, ((IPEndPoint)listener.LocalEndpoint).Port, "/").Uri;
-            string verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
-            string state = Base64Url(RandomNumberGenerator.GetBytes(32));
-            var parameters = new Dictionary<string, string>
-            {
-                ["client_id"] = clientId, ["redirect_uri"] = redirect.AbsoluteUri, ["response_type"] = "code",
-                ["scope"] = settings.Scope, ["state"] = state, ["login_hint"] = email,
-                ["code_challenge"] = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))),
-                ["code_challenge_method"] = "S256", ["prompt"] = settings.Google ? "consent" : "select_account"
-            };
-            if (settings.Google) parameters["access_type"] = "offline";
-            using var query = new FormUrlEncodedContent(parameters);
-            openBrowser(new Uri(settings.Authorize + "?" + await query.ReadAsStringAsync(timeout.Token)));
-            string code = await ReceiveCodeAsync(listener, redirect, state, timeout.Token);
-            return await ExchangeAsync(settings, clientId, clientSecret, new()
-            {
-                ["grant_type"] = "authorization_code", ["code"] = code,
-                ["code_verifier"] = verifier, ["redirect_uri"] = redirect.AbsoluteUri
-            }, null, timeout.Token);
-        }
-        finally { listener.Stop(); }
+            ["client_id"] = clientId, ["redirect_uri"] = redirect.AbsoluteUri, ["response_type"] = "code",
+            ["scope"] = settings.Google ? settings.Scope : settings.Scope + " " + MicrosoftIdentityScope,
+            ["state"] = state, ["nonce"] = nonce,
+            ["code_challenge"] = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))),
+            ["code_challenge_method"] = "S256", ["prompt"] = settings.Google ? "consent select_account" : "select_account"
+        };
+        if (!string.IsNullOrWhiteSpace(email)) parameters["login_hint"] = email;
+        if (settings.Google) parameters["access_type"] = "offline";
+        using var query = new FormUrlEncodedContent(parameters);
+        openBrowser(new Uri(settings.Authorize + "?" + await query.ReadAsStringAsync(timeout.Token)));
+        var callback = await listener.ReceiveAsync(state, timeout.Token);
+        if (callback.Code == null)
+            throw new MailApiException("邮箱授权未完成。请在浏览器中同意访问后重试。", 422);
+        return await ExchangeAsync(settings, clientId, clientSecret, new()
+        {
+            ["grant_type"] = "authorization_code", ["code"] = callback.Code,
+            ["code_verifier"] = verifier, ["redirect_uri"] = redirect.AbsoluteUri
+        }, null, timeout.Token, nonce);
     }
 
     public Task<ExternalOAuthGrant> RefreshAsync(string provider, string clientId, string? clientSecret,
@@ -83,11 +80,11 @@ internal sealed class ExternalOAuth
         }, refreshToken, ct);
 
     private async Task<ExternalOAuthGrant> ExchangeAsync(Provider settings, string clientId, string? clientSecret,
-        Dictionary<string, string> fields, string? existingRefreshToken, CancellationToken ct)
+        Dictionary<string, string> fields, string? existingRefreshToken, CancellationToken ct, string? nonce = null)
     {
         fields["client_id"] = clientId;
         if (settings.Google && !string.IsNullOrEmpty(clientSecret)) fields["client_secret"] = clientSecret;
-        if (!settings.Google) fields["scope"] = settings.Scope;
+        if (!settings.Google) fields["scope"] = nonce == null ? settings.Scope : settings.Scope + " " + MicrosoftIdentityScope;
         using var form = new FormUrlEncodedContent(fields);
         using var response = await http.PostAsync(settings.Token, form, ct);
         TokenResponse? token;
@@ -98,70 +95,43 @@ internal sealed class ExternalOAuth
             string message = token?.Error switch
             {
                 "invalid_client" or "unauthorized_client" => "邮箱平台未接受桌面应用凭证，请检查客户端设置。",
-                "invalid_grant" => "邮箱授权已失效，请在管理邮箱中重新授权。",
+                "invalid_grant" => "邮箱授权已失效。请打开「添加外部邮箱」，选择该账号并重新授权。",
                 _ => "暂时无法从邮箱平台取得授权，请检查平台设置后重试。"
             };
             throw new MailApiException(message, 422);
         }
         string? refresh = string.IsNullOrEmpty(token.RefreshToken) ? existingRefreshToken : token.RefreshToken;
         if (refresh == null) throw new MailApiException("邮箱平台未提供持续访问权限，请重新授权。", 422);
-        return new(access, refresh, DateTimeOffset.UtcNow.AddSeconds(token.ExpiresIn));
-    }
-
-    private static async Task<string> ReceiveCodeAsync(TcpListener listener, Uri redirect, string state, CancellationToken ct)
-    {
-        while (true)
+        return new(access, refresh, DateTimeOffset.UtcNow.AddSeconds(token.ExpiresIn))
         {
-            using var client = await listener.AcceptTcpClientAsync(ct);
-            using var connection = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            connection.CancelAfter(TimeSpan.FromSeconds(4));
-            try
-            {
-                using var stream = client.GetStream();
-                string? target = await ReadTargetAsync(stream, connection.Token);
-                var received = target != null && target.StartsWith("/?", StringComparison.Ordinal) &&
-                    Uri.TryCreate(redirect, target, out var callback) ? System.Web.HttpUtility.ParseQueryString(callback.Query) : null;
-                if (received?.GetValues("state") is not [var receivedState] ||
-                    !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(receivedState), Encoding.ASCII.GetBytes(state)))
-                {
-                    await RespondAsync(stream, false, "这个请求不属于正在进行的邮箱授权。", connection.Token);
-                    continue;
-                }
-                string? code = received.GetValues("code") is [var validCode] ? validCode : null;
-                bool authorized = !string.IsNullOrEmpty(code) && received["error"] == null;
-                await RespondAsync(stream, authorized, authorized ? "已收到授权，请返回 Neutbo Mail 查看连接结果。" : "邮箱授权未完成。", connection.Token);
-                if (authorized) return code!;
-                throw new MailApiException("邮箱授权未完成。请在浏览器中同意访问后重试。", 422);
-            }
-            catch (IOException) when (!ct.IsCancellationRequested) { }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
-        }
+            // The ID token comes directly from the fixed provider token endpoint over TLS.
+            MailboxAddress = nonce == null ? null : ReadMailboxAddress(token.IdToken, settings.Google, clientId, nonce)
+        };
     }
 
-    private static async Task<string?> ReadTargetAsync(NetworkStream stream, CancellationToken ct)
+    internal static string? ReadMailboxAddress(string? idToken, bool google, string clientId, string nonce)
     {
-        var buffer = new byte[8192];
-        int count = 0;
-        while (count < buffer.Length)
+        if (idToken is not { Length: > 0 and < 32768 }) return null;
+        try
         {
-            int read = await stream.ReadAsync(buffer.AsMemory(count), ct);
-            if (read == 0) return null;
-            count += read;
-            string request = Encoding.ASCII.GetString(buffer, 0, count);
-            if (!request.Contains("\r\n\r\n", StringComparison.Ordinal)) continue;
-            string[] line = request[..request.IndexOf("\r\n", StringComparison.Ordinal)].Split(' ');
-            return line is ["GET", var target, "HTTP/1.1" or "HTTP/1.0"] ? target : null;
+            var parts = idToken.Split('.');
+            if (parts.Length != 3) return null;
+            var payload = parts[1].Replace('-', '+').Replace('_', '/');
+            using var json = JsonDocument.Parse(Convert.FromBase64String(payload.PadRight((payload.Length + 3) / 4 * 4, '=')));
+            var claims = json.RootElement;
+            string? Read(string key) => claims.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() : null;
+            var issuer = Read("iss");
+            if (google ? issuer is not ("https://accounts.google.com" or "accounts.google.com")
+                : issuer != "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0") return null;
+            if (Read("aud") != clientId || Read("nonce") != nonce ||
+                !claims.TryGetProperty("exp", out var expires) || !expires.TryGetInt64(out long expiry) ||
+                expiry <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return null;
+            if (google && (!claims.TryGetProperty("email_verified", out var verified) || verified.ValueKind != JsonValueKind.True))
+                return null;
+            return Read("email") ?? (google ? null : Read("preferred_username"));
         }
-        return null;
-    }
-
-    private static async Task RespondAsync(NetworkStream stream, bool success, string message, CancellationToken ct)
-    {
-        const string headers = "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n";
-        byte[] body = Encoding.UTF8.GetBytes(message);
-        string status = success ? "200 OK" : "400 Bad Request";
-        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\n{headers}Content-Length: {body.Length}\r\n\r\n"), ct);
-        await stream.WriteAsync(body, ct);
+        catch (Exception error) when (error is FormatException or JsonException or InvalidOperationException) { return null; }
     }
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -170,5 +140,6 @@ internal sealed class ExternalOAuth
         [property: JsonPropertyName("access_token")] string? AccessToken,
         [property: JsonPropertyName("refresh_token")] string? RefreshToken,
         [property: JsonPropertyName("expires_in")] int ExpiresIn,
-        [property: JsonPropertyName("error")] string? Error);
+        [property: JsonPropertyName("error")] string? Error,
+        [property: JsonPropertyName("id_token")] string? IdToken);
 }

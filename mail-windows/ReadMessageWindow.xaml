@@ -12,6 +12,8 @@
       <StackPanel Orientation="Horizontal">
         <Button x:Name="ReadReply" Style="{StaticResource CommandButton}" Content="回复" Click="Reply_Click" IsEnabled="False"/>
         <Button x:Name="ReadForward" Style="{StaticResource CommandButton}" Content="转发" Click="Forward_Click" IsEnabled="False"/>
+        <Button x:Name="ReadTranslate" Style="{StaticResource CommandButton}" Content="翻译成中文"
+                ToolTip="将英文正文在本机翻译成中文" Click="TranslateMail_Click" IsEnabled="False"/>
         <Button x:Name="ReadCopy" Style="{StaticResource CommandButton}" Content="复制发件地址" Click="Copy_Click" IsEnabled="False"/>
       </StackPanel>
     </Border>
@@ -40,8 +42,13 @@
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="AttachmentSelection_Changed"/>
       </DockPanel>
     </Expander>
-    <TextBox x:Name="ReadBody" Text="正在读取正文…" Margin="16,10" Padding="0,4,7,4" BorderThickness="0"
-             IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
-             FontSize="15" AutomationProperties.Name="邮件正文"/>
+    <DockPanel>
+      <StackPanel x:Name="ReadLinkPanel" DockPanel.Dock="Top" Visibility="Collapsed" Margin="16,8,16,3"/>
+      <Grid x:Name="ReadRenderHost">
+        <TextBox x:Name="ReadBody" Text="正在读取正文…" Margin="16,10" Padding="0,4,7,4" BorderThickness="0"
+               IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
+               FontSize="15" AutomationProperties.Name="邮件正文"/>
+      </Grid>
+    </DockPanel>
   </DockPanel>
 </Window>
