@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Net.Http;
 using NeutboMail;
 
@@ -13,7 +14,7 @@ internal static class UnifiedInboxTests
         var inbox = new UnifiedInbox(api,
             [new(new MailAccount(1, "older@example.test", "", 0), older),
              new(new MailAccount(1, "recent@example.test", "", 0), recent)],
-            "", MailSearchField.Subject);
+            new MailboxQuery(MailFolder.AllInboxes, "", MailSearchField.Subject));
         var first = await inbox.ReadPageAsync(timeLimit.Token);
         var second = await inbox.ReadPageAsync(timeLimit.Token);
         if (first.Mail.List.Length != 20 || second.Mail.List.Length != 20 || second.Errors is not [{ Address: "recent@example.test" }])

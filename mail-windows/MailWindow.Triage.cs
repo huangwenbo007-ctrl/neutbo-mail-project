@@ -34,9 +34,16 @@ public partial class MailWindow
     private void RowSelection_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not CheckBox choice || MessageRowAt(choice) is not { } row) return;
+        SelectForTriage(() => row.IsSelected = choice.IsChecked == true);
+    }
+
+    // WPF raises SelectionChanged synchronously, before the preview fetch starts.
+    private void SelectForTriage(Action select)
+    {
+        var previous = choosingMailRows;
         choosingMailRows = true;
-        try { row.IsSelected = choice.IsChecked == true; }
-        finally { choosingMailRows = false; }
+        try { select(); }
+        finally { choosingMailRows = previous; }
     }
 
     private void UpdateTriageCommands()

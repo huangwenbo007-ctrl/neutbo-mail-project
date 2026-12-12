@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Net.Mail;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using Microsoft.Win32;
 
 namespace NeutboMail;
@@ -20,6 +21,7 @@ public partial class ComposeWindow : Window
     private readonly CancellationToken cancellationToken;
     private bool sending;
     private string? sendBlockedReason;
+    private string? lastSaveNotice;
 
     internal bool WasSent { get; private set; }
     internal bool IsSending => sending;
@@ -27,6 +29,7 @@ public partial class ComposeWindow : Window
     internal string? DeliveryNotice { get; private set; }
     internal bool DraftSaved { get; private set; }
     internal bool DraftCleanupFailed { get; private set; }
+    internal event EventHandler? SavedInPlace;
 
     public ComposeWindow(MailApi api, MailAccount account, DraftStore store, MailDraft draft, CancellationToken cancellationToken)
         : this(async (sender, to, cc, bcc, message, ct) =>
@@ -52,6 +55,9 @@ public partial class ComposeWindow : Window
         SubjectInput.Text = draft.Subject;
         BodyInput.Text = draft.Body;
         ComposeFiles.ItemsSource = files;
+        foreach (var field in new[] { ToInput, CcInput, BccInput, SubjectInput, BodyInput })
+            field.TextChanged += (_, _) => ClearSaveNotice();
+        files.CollectionChanged += (_, _) => ClearSaveNotice();
         Loaded += (_, _) =>
         {
             if (draft.SendType == "reply" && ToInput.Text.Length > 0)
@@ -110,6 +116,24 @@ public partial class ComposeWindow : Window
             SendStatus.Text = "无法将草稿保存到此电脑。请检查磁盘空间或权限。";
             return false;
         }
+    }
+
+    private void CanSaveDraft(object sender, CanExecuteRoutedEventArgs e) => e.CanExecute = !sending && !WasSent;
+
+    private void ClearSaveNotice()
+    {
+        if (lastSaveNotice == null || SendStatus.Text != lastSaveNotice) return;
+        lastSaveNotice = null;
+        SendStatus.Text = sendBlockedReason ?? "有未保存的修改 · Ctrl+S 保存";
+    }
+
+    private void SaveInPlace(object sender, ExecutedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sending || WasSent || !SaveDraft(Snapshot())) return;
+        SendStatus.Text = lastSaveNotice = $"已保存到本机草稿箱 · {saved.UpdatedAt:HH:mm:ss}" +
+            (sendBlockedReason == null ? "" : "。" + sendBlockedReason);
+        SavedInPlace?.Invoke(this, EventArgs.Empty);
     }
 
     private void SaveDraft_Click(object sender, RoutedEventArgs e)
@@ -173,6 +197,7 @@ public partial class ComposeWindow : Window
         }
 
         sending = true;
+        CommandManager.InvalidateRequerySuggested();
         SendButton.IsEnabled = CancelButton.IsEnabled = SaveDraftButton.IsEnabled = AddFileButton.IsEnabled = RemoveFileButton.IsEnabled = false;
         SetInputsReadOnly(true);
         SendStatus.Text = "正在发送…";
@@ -194,6 +219,7 @@ public partial class ComposeWindow : Window
         finally
         {
             sending = false;
+            CommandManager.InvalidateRequerySuggested();
             SendButton.IsEnabled = sendBlockedReason == null && !cancellationToken.IsCancellationRequested;
             CancelButton.IsEnabled = SaveDraftButton.IsEnabled = AddFileButton.IsEnabled = true;
             SetInputsReadOnly(false);

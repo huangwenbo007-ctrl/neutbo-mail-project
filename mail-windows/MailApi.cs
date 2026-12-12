@@ -74,6 +74,18 @@ public sealed class MailMessage : INotifyPropertyChanged
 
     public string SubjectLine => string.IsNullOrWhiteSpace(Subject) ? "（无主题）" : Subject;
     public string Correspondent => Type == 1 ? ToEmail ?? "收件人" : string.IsNullOrWhiteSpace(Name) ? SendEmail ?? "发件人" : Name;
+    internal string AddressLine
+    {
+        get
+        {
+            if (Type == 1) return "收件人  " + (string.IsNullOrWhiteSpace(ToEmail) ? "未显示" : ToEmail);
+            var name = Name?.Trim();
+            var address = SendEmail?.Trim();
+            if (string.IsNullOrEmpty(address)) return "发件人  " + (string.IsNullOrEmpty(name) ? "未显示" : name);
+            return string.IsNullOrEmpty(name) || name.Equals(address, StringComparison.OrdinalIgnoreCase)
+                ? "发件人  " + address : $"发件人  {name} <{address}>";
+        }
+    }
     public string Initial => string.IsNullOrWhiteSpace(Correspondent) ? "·" : StringInfo.GetNextTextElement(Correspondent, 0).ToUpperInvariant();
     internal DateTime TimestampUtc => DateTime.TryParse(CreateTime, CultureInfo.InvariantCulture,
         DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var utc) ? utc : DateTime.MinValue;

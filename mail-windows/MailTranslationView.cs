@@ -29,7 +29,7 @@ internal sealed class MailTranslationView(Button button, TextBox body, RichMailR
         if (showingTranslation)
         {
             showingTranslation = false;
-            reader.Show(message);
+            reader.ShowOriginal();
             body.Text = message.Body;
             button.Content = "翻译成中文";
             status("");
@@ -47,7 +47,7 @@ internal sealed class MailTranslationView(Button button, TextBox body, RichMailR
             var result = translation ?? await TranslateAsync(message.Body, request.Token);
             if (!ReferenceEquals(work, request)) return;
             translation = result;
-            reader.Show(null);
+            reader.ShowTextOnly();
             body.Text = translation;
             body.ScrollToHome();
             showingTranslation = true;

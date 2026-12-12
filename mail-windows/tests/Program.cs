@@ -1,7 +1,14 @@
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text;
 using NeutboMail;
+
+DraftTests.SearchSavedDrafts();
+Console.WriteLine("PASS Local search covers draft fields and filenames without exposing paths or other accounts.");
+await MailboxQueryTests.VerifyScopes();
+Console.WriteLine("PASS Primary, unread, unified and external queries retain their scopes and cursor.");
+if (args.Contains("--check-desktop")) DesktopWorkflowTests.Run(args.Contains("--check-reader"));
 
 if (args.Contains("--check-bundled-translation"))
 {

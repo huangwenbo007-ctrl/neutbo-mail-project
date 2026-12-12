@@ -169,12 +169,13 @@
               <ComboBoxItem Content="收件地址"/>
             </ComboBox>
             <Button x:Name="ClearSearchButton" DockPanel.Dock="Right" Style="{StaticResource CommandButton}" Content="清除"
-                    Click="ClearSearch_Click" Visibility="Collapsed"/>
+                    Click="ClearSearch_Click" Visibility="Collapsed" ToolTip="清除搜索（Esc）"/>
             <Button DockPanel.Dock="Right" Content="搜索" Click="Search_Click" Margin="7,0,0,0"/>
             <Grid Margin="8,0,0,0">
               <TextBox x:Name="SearchInput" Style="{StaticResource RoundedTextInput}" MinHeight="32"
                        AutomationProperties.Name="搜索邮件" ToolTip="搜索邮件（Ctrl+F）" Background="{StaticResource Surface}"
-                       MaxLength="200" KeyDown="SearchInput_KeyDown" MinWidth="85" Padding="31,4,10,4"/>
+                       MaxLength="200" KeyDown="SearchInput_KeyDown" TextChanged="SearchInput_TextChanged"
+                       MinWidth="85" Padding="31,4,10,4"/>
               <TextBlock Text="&#xE721;" FontFamily="{StaticResource DesktopIcons}" VerticalAlignment="Center" Foreground="{StaticResource Muted}"
                          Margin="10,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False"/>
               <TextBlock x:Name="SearchHint" Text="搜索邮件" Margin="31,0,8,0" TextTrimming="CharacterEllipsis"
@@ -493,6 +494,8 @@
                           <TextBlock x:Name="Correspondent" Foreground="{StaticResource Ink}" FontSize="13"
                                      TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                           <TextBlock x:Name="ReadingMailbox" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,2,0,0"
+                                     Visibility="Collapsed" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                          <TextBlock x:Name="DraftAttachments" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,3,0,0"
                                      Visibility="Collapsed" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                         </StackPanel>
                       </DockPanel>

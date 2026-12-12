@@ -12,69 +12,95 @@ internal sealed class RichMailReader : IDisposable
     private readonly TextBox plainBody;
     private readonly Panel actions;
     private readonly Button pictures = new() { Content = "加载外部图片" };
+    private readonly Button retry = new() { Content = "重试图文", ToolTip = "暂时无法显示图文，点击重试" };
+    private readonly string profileFolder;
     private readonly WebView2 view = new() { Visibility = Visibility.Collapsed };
     private MailMessage? current;
     private Task? initialization;
     private readonly HashSet<string> inlineImages = new(StringComparer.Ordinal);
     private bool allowImages;
+    private bool preferImages;
     private bool disposed;
     private bool loadingDocument;
     private long selectionVersion;
     private ulong? documentNavigationId;
 
-    internal RichMailReader(Grid content, TextBox plainBody, Panel actions)
+    internal RichMailReader(Grid content, TextBox plainBody, Panel actions, string? profileFolder = null)
     {
         this.content = content;
         this.plainBody = plainBody;
         this.actions = actions;
+        this.profileFolder = profileFolder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            MailApi.LocalStorageFolder, "mail-renderer");
         pictures.Style = (Style)content.FindResource("CommandButton");
+        retry.Style = pictures.Style;
+        retry.HorizontalAlignment = HorizontalAlignment.Left;
+        retry.Click += (_, _) => ShowOriginal();
         pictures.HorizontalAlignment = HorizontalAlignment.Left;
         pictures.Margin = new Thickness(4, 0, 0, 0);
         pictures.ToolTip = "邮件中的外部图片可能向发件人报告打开状态";
         pictures.Click += (_, _) =>
         {
             if (current == null || view.CoreWebView2 == null) return;
-            allowImages = !allowImages;
+            preferImages = allowImages = !allowImages;
             Render(current);
         };
         content.Children.Add(view);
     }
 
-    internal async void Show(MailMessage? message)
+    internal void Show(MailMessage? message)
     {
-        var version = ++selectionVersion;
         current = message;
+        preferImages = true;
+        ShowOriginal();
+    }
+
+    internal void ShowTextOnly() => Present(formatted: false);
+    internal void ShowOriginal() => Present(formatted: true);
+
+    private async void Present(bool formatted)
+    {
+        var message = current;
+        var version = ++selectionVersion;
         loadingDocument = false;
         documentNavigationId = null;
         allowImages = false;
         inlineImages.Clear();
         if (disposed) return;
         view.Visibility = Visibility.Collapsed;
-        view.CoreWebView2?.Stop();
         plainBody.Visibility = Visibility.Visible;
         MessageLinks.Show(actions, message);
-        if (string.IsNullOrWhiteSpace(message?.Content) || message.Content.Length > 1_500_000) return;
-
         try
         {
+            view.CoreWebView2?.Stop();
+            if (!formatted || string.IsNullOrWhiteSpace(message?.Content) || message.Content.Length > 1_500_000) return;
             initialization ??= InitializeAsync();
             await initialization;
             if (disposed || version != selectionVersion) return;
-            allowImages = true;
+            allowImages = preferImages;
             Render(message);
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException
-            or System.Runtime.InteropServices.COMException or IOException or WebView2RuntimeNotFoundException)
+            or System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException or WebView2RuntimeNotFoundException)
         {
-            // The existing text body and link toolbar remain available if WebView2 cannot run.
+            if (initialization is { IsFaulted: true } or { IsCanceled: true }) initialization = null;
+            if (!disposed && version == selectionVersion && formatted && message != null) ShowFallback(message);
         }
+    }
+
+    private void ShowFallback(MailMessage message)
+    {
+        loadingDocument = false;
+        allowImages = false;
+        plainBody.Visibility = Visibility.Visible;
+        view.Visibility = Visibility.Collapsed;
+        MessageLinks.Show(actions, message, retry);
     }
 
     private async Task InitializeAsync()
     {
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "NeutboMail", "mail-renderer");
-        var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: folder);
+        Directory.CreateDirectory(profileFolder);
+        var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: profileFolder);
         if (disposed) return;
         var options = environment.CreateCoreWebView2ControllerOptions();
         options.IsInPrivateModeEnabled = true;
@@ -121,8 +147,7 @@ internal sealed class RichMailReader : IDisposable
             documentNavigationId = null;
             if (!args.IsSuccess)
             {
-                allowImages = false;
-                MessageLinks.Show(actions, message);
+                ShowFallback(message);
                 return;
             }
 
@@ -156,9 +181,7 @@ internal sealed class RichMailReader : IDisposable
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
         {
-            loadingDocument = false;
-            allowImages = false;
-            MessageLinks.Show(actions, message);
+            ShowFallback(message);
         }
     }
 

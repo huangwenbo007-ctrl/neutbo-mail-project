@@ -4,8 +4,7 @@ internal sealed record MailboxSource(MailAccount Account, IExternalMailbox? Conn
 internal sealed record MailboxLoadError(string Address, string Reason);
 internal sealed record UnifiedInboxPage(MailPage Mail, MailboxLoadError[] Errors);
 
-internal sealed class UnifiedInbox(MailApi api, IEnumerable<MailboxSource> mailboxes, string search, MailSearchField searchField,
-    bool unreadOnly = false)
+internal sealed class UnifiedInbox(MailApi api, IEnumerable<MailboxSource> mailboxes, MailboxQuery query)
 {
     private sealed class SourceState(MailboxSource source)
     {
@@ -66,11 +65,7 @@ internal sealed class UnifiedInbox(MailApi api, IEnumerable<MailboxSource> mailb
         {
             var source = state.Source;
             var cursor = state.Cursor;
-            var page = source.Connection != null
-                ? await source.Connection.ListAsync(MailFolder.Inbox, cursor, search, searchField, ct, unreadOnly).ConfigureAwait(false)
-                : unreadOnly
-                ? await api.ListUnreadAsync(source.Account, cursor?.EmailId ?? 0, search, searchField, ct).ConfigureAwait(false)
-                : await api.ListAsync(source.Account, MailFolder.Inbox, cursor?.EmailId ?? 0, ct, search, searchField).ConfigureAwait(false);
+            var page = await query.ReadAsync(api, source, cursor, ct).ConfigureAwait(false);
             var rows = page.List.Where(row => cursor == null || row.EmailId < cursor.EmailId)
                 .DistinctBy(row => row.EmailId).ToArray();
             state.Cursor = rows.MinBy(row => row.EmailId);

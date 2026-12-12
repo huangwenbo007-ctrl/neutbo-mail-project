@@ -33,7 +33,7 @@ internal partial class ReadMessageWindow : Window
         Title = summary.SubjectLine + " - Neutbo Mail";
         ReadSubject.Text = summary.SubjectLine;
         ReadAccount.Text = "邮箱  " + source.Account.Email;
-        ReadSender.Text = summary.Type == 1 ? "收件人  " + summary.ToEmail : "发件人  " + summary.SendEmail;
+        ReadSender.Text = summary.AddressLine;
         ReadDate.Text = summary.DateLabel;
         if (ready != null || (source.Connection == null && !summary.IsSummary)) Display(ready ?? summary);
         Loaded += async (_, _) => await LoadAsync();
@@ -85,7 +85,9 @@ internal partial class ReadMessageWindow : Window
         ReadBody.Text = string.IsNullOrWhiteSpace(detail.Body) ? "这封邮件没有可显示的文本正文。" : detail.Body;
         ReadReply.IsEnabled = DesktopMailActions.CanReply(detail);
         ReadForward.IsEnabled = true;
-        ReadCopy.IsEnabled = !string.IsNullOrWhiteSpace(detail.SendEmail);
+        ReadSender.Text = detail.AddressLine;
+        ReadCopy.IsEnabled = detail.Type == 0 && !string.IsNullOrWhiteSpace(detail.SendEmail);
+        ReadCopy.Visibility = ReadCopy.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         var files = detail.AttList?.Where(attachment => attachment.Type == 0).ToArray() ?? [];
         ReadAttachments.ItemsSource = files;
         ReadAttachmentArea.Header = $"附件（{files.Length}）";

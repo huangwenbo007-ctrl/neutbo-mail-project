@@ -126,8 +126,7 @@ public partial class MailWindow : Window
             if (closed) return;
             EmailInput.Text = account.Email;
             PasswordInput.Clear();
-            MailboxName.Text = string.IsNullOrWhiteSpace(account.Name) ? account.Email : account.Name;
-            MailboxAddress.Text = account.Email;
+            SetActiveMailbox(null);
             LoginView.Visibility = Visibility.Collapsed;
             MailboxView.Visibility = Visibility.Visible;
             await LoadMessagesAsync(append: false);
@@ -365,10 +364,16 @@ public partial class MailWindow : Window
 
     private async void SearchInput_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter) return;
+        if (e.Key is not (Key.Enter or Key.Escape) || e.IsRepeat) return;
         e.Handled = true;
-        await SearchAsync();
+        if (e.Key == Key.Escape) await ClearSearchAsync();
+        else await SearchAsync();
     }
+
+    private void SearchInput_TextChanged(object sender, TextChangedEventArgs e) => UpdateClearSearch();
+
+    private void UpdateClearSearch() => ClearSearchButton.Visibility =
+        search.Length == 0 && SearchInput.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
     private async Task SearchAsync()
     {
@@ -377,11 +382,16 @@ public partial class MailWindow : Window
         await LoadMessagesAsync(append: false);
     }
 
-    private async void ClearSearch_Click(object sender, RoutedEventArgs e)
+    private async void ClearSearch_Click(object sender, RoutedEventArgs e) => await ClearSearchAsync();
+
+    private async Task ClearSearchAsync()
     {
-        SearchInput.Clear();
+        bool reload = search.Length != 0;
         search = "";
-        await LoadMessagesAsync(append: false);
+        SearchInput.Clear();
+        UpdateClearSearch();
+        SearchInput.Focus();
+        if (reload) await LoadMessagesAsync(append: false);
     }
 
     private async void Refresh_Click(object sender, RoutedEventArgs e) => await LoadMessagesAsync(append: false);
@@ -401,23 +411,25 @@ public partial class MailWindow : Window
         SyncUnreadFilter();
         bool onlyUnread = unreadOnly;
         MailboxStatus.ToolTip = null;
-        ClearSearchButton.Visibility = search.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        SearchFieldBox.IsEnabled = folder != MailFolder.Drafts;
-        SearchHint.Text = folder == MailFolder.Drafts ? "搜索本机草稿主题"
-            : allInboxes ? "搜索所有收件箱"
-            : selectedExternal != null ? "搜索当前邮箱文件夹" : "搜索收件箱和已发送";
+        var query = new MailboxQuery(folder, search, searchField, onlyUnread);
+        UpdateClearSearch();
+        SearchFieldBox.Visibility = folder == MailFolder.Drafts ? Visibility.Collapsed : Visibility.Visible;
+        SearchHint.Text = query.Hint(selectedExternal != null);
+        SearchInput.ToolTip = SearchHint.Text + "（Ctrl+F，Esc 清除）";
+        AutomationProperties.SetName(SearchInput, SearchHint.Text);
+        OpenMessageButton.Content = folder == MailFolder.Drafts ? "继续编辑" : "新窗口打开";
         if (!keepLoaded)
         {
             ShowInboxRetry(null);
             unifiedInbox = allInboxes
                 ? new UnifiedInbox(api, linkedMailboxes.Values.Select(linked => linked.Source)
-                    .Prepend(new MailboxSource(account!)), search, searchField, onlyUnread)
+                    .Prepend(new MailboxSource(account!)), query)
                 : null;
         }
         var combined = unifiedInbox;
         if (folder == MailFolder.Drafts)
         {
-            ShowDrafts(selectedAccount);
+            await LoadDraftsAsync(selectedAccount, query.Text, request);
             return;
         }
         using var loading = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
@@ -425,7 +437,6 @@ public partial class MailWindow : Window
         Messages.SelectionMode = SelectionMode.Extended;
         Messages.ItemsSource = messages;
         var previous = append ? messages[^1] : null;
-        long cursor = previous?.EmailId ?? 0;
         MoreButton.IsEnabled = false;
         RetryInboxButton.IsEnabled = false;
         if (!keepLoaded)
@@ -446,13 +457,8 @@ public partial class MailWindow : Window
             var grouped = combined == null ? null : retryFailed
                 ? await combined.RetryFailedAsync(loading.Token)
                 : await combined.ReadPageAsync(loading.Token);
-            var page = grouped?.Mail ?? (selectedExternal != null
-                ? await selectedExternal.ListAsync(folder, previous, search, searchField, loading.Token, onlyUnread)
-                : onlyUnread
-                ? await api.ListUnreadAsync(selectedAccount, cursor, search, searchField, loading.Token)
-                : isSearch
-                ? await api.SearchAllAsync(selectedAccount, search, searchField, cursor, loading.Token)
-                : await api.ListAsync(selectedAccount, folder, cursor, loading.Token));
+            var page = grouped?.Mail ?? await query.ReadAsync(api, new MailboxSource(selectedAccount, selectedExternal),
+                previous, loading.Token);
             if (closed || listRequest != request) return;
             foreach (var message in page.List)
             {
@@ -524,28 +530,40 @@ public partial class MailWindow : Window
         RetryInboxButton.Visibility = Visibility.Visible;
     }
 
-    private void ShowDrafts(MailAccount selectedAccount)
+    private async Task LoadDraftsAsync(MailAccount selectedAccount, string keyword, int request)
     {
+        using var loading = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+        listLoad = loading;
+        var selectedId = (SingleSelection as MailDraft)?.Id;
         FolderTitle.Text = "草稿箱";
+        hasMore = false;
         MoreButton.Visibility = Visibility.Collapsed;
         Messages.ItemsSource = null;
         Messages.SelectionMode = SelectionMode.Single;
         TotalLabel.Text = "";
         EmptyList.Visibility = Visibility.Collapsed;
+        MailboxStatus.Text = "正在读取本机草稿…";
         try
         {
             int unreadable = 0;
-            var list = draftStore.List(selectedAccount, () => unreadable++)
-                .Where(draft => draft.SubjectLine.Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var list = await Task.Run(() => draftStore.Search(selectedAccount, keyword, () => unreadable++, loading.Token),
+                loading.Token);
+            if (closed || loading.IsCancellationRequested || listRequest != request) return;
             Messages.ItemsSource = list;
-            TotalLabel.Text = $"{list.Length} 封";
-            EmptyList.Text = search.Length == 0 ? "当前没有草稿" : "没有匹配的草稿";
-            EmptyList.Visibility = list.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (selectedId != null) Messages.SelectedItem = list.FirstOrDefault(draft => draft.Id == selectedId);
+            TotalLabel.Text = $"{list.Count} 封";
+            EmptyList.Text = keyword.Length == 0 ? "当前没有草稿" : "没有匹配的草稿";
+            EmptyList.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MailboxStatus.Text = unreadable > 0 ? $"有 {unreadable} 封草稿无法读取。" : "草稿保存在此电脑";
         }
+        catch (OperationCanceledException) when (loading.IsCancellationRequested) { }
         catch (Exception error) when (DraftStore.IsStorageError(error))
         {
-            MailboxStatus.Text = "无法读取此电脑上的草稿。";
+            if (!closed && listRequest == request) MailboxStatus.Text = "无法读取此电脑上的草稿。";
+        }
+        finally
+        {
+            if (ReferenceEquals(listLoad, loading)) listLoad = null;
         }
     }
 
@@ -565,6 +583,9 @@ public partial class MailWindow : Window
         BatchSelectionText.Text = multi ? $"已选择 {Messages.SelectedItems.Count} 封邮件" : "";
         richReader.Show(null);
         DraftActions.Visibility = draft == null ? Visibility.Collapsed : Visibility.Visible;
+        DraftAttachments.Text = draft is { Files.Length: > 0 }
+            ? $"附件（{draft.Files.Length}）  " + string.Join("、", draft.Files.Select(file => file.Filename)) : "";
+        DraftAttachments.Visibility = DraftAttachments.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         ReaderMessageActions.Visibility = Visibility.Collapsed;
         if (draft != null)
         {
@@ -586,7 +607,8 @@ public partial class MailWindow : Window
         }
 
         var selectedExternal = ConnectionFor(message);
-        bool markOnPreview = !unreadOnly && !choosingMailRows;
+        bool markOnPreview = !unreadOnly && !choosingMailRows &&
+            (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0;
         if (selectedExternal != null || message.IsSummary)
         {
             using var read = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
@@ -594,7 +616,7 @@ public partial class MailWindow : Window
             messageLoad = read;
             var summary = message;
             Subject.Text = summary.SubjectLine;
-            Correspondent.Text = summary.Correspondent;
+            Correspondent.Text = summary.AddressLine;
             MessageDate.Text = summary.DateLabel;
             SetReadingMailbox(summary);
             MessageBody.Text = "正在读取正文…";
@@ -656,9 +678,7 @@ public partial class MailWindow : Window
         CopySenderButton.Visibility = message.Type == 0 && !string.IsNullOrWhiteSpace(message.SendEmail)
             ? Visibility.Visible : Visibility.Collapsed;
         Subject.Text = message.SubjectLine;
-        Correspondent.Text = message.Type == 1
-            ? $"收件人 {message.ToEmail}"
-            : $"发件人 {message.Correspondent}  {message.SendEmail}";
+        Correspondent.Text = message.AddressLine;
         MessageDate.Text = search.Length > 0 || folder == MailFolder.Starred
             ? $"{message.DateLabel}  ·  {message.FolderLabel}" : message.DateLabel;
         SetReadingMailbox(message);
@@ -834,7 +854,7 @@ public partial class MailWindow : Window
         if (SingleSelection is MailDraft draft) OpenComposer(draft);
     }
 
-    private void DeleteDraft_Click(object sender, RoutedEventArgs e)
+    private async void DeleteDraft_Click(object sender, RoutedEventArgs e)
     {
         if (ActiveAccount is not { } draftAccount || SingleSelection is not MailDraft draft) return;
         if (editors.TryGetValue(draft.Id, out var openDraft))
@@ -848,8 +868,7 @@ public partial class MailWindow : Window
         try
         {
             draftStore.Delete(draftAccount, draft.Id);
-            ShowDrafts(draftAccount);
-            MailboxStatus.Text = "草稿已删除";
+            await LoadMessagesAsync(append: false);
         }
         catch (Exception error) when (DraftStore.IsStorageError(error))
         {

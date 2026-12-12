@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NeutboMail</AssemblyName>
-    <Version>0.8.5</Version>
+    <Version>0.8.6</Version>
     <Title>Neutbo Mail</Title>
     <ApplicationIcon>Brand\NeutboMail.ico</ApplicationIcon>
   </PropertyGroup>
