@@ -732,8 +732,7 @@ public partial class MailWindow : Window
                 ReferenceEquals(ConnectionFor(row), connection) && row.ExternalFolder == message.ExternalFolder &&
                 row.ExternalUidValidity == message.ExternalUidValidity);
             if (current != null) current.IsStar = message.IsStar;
-            if (ShowsConnection() && (listLoad != null ||
-                (folder == MailFolder.Starred && (connection != null || search.Length == 0))))
+            if (ShowsConnection() && (listLoad != null || folder == MailFolder.Starred))
                 await LoadMessagesAsync(append: false);
             if (!closed && ReferenceEquals(account, activeAccount) && ShowsConnection())
                 MailboxStatus.Text = starred ? "邮件已加星标" : "已取消星标";

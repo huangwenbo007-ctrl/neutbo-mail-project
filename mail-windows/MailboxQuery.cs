@@ -7,6 +7,7 @@ internal sealed record MailboxQuery(MailFolder Folder, string Text, MailSearchFi
     public string Hint(bool external) => Folder switch
     {
         MailFolder.Drafts => "搜索本机草稿的主题、正文、地址或附件名",
+        MailFolder.Starred => external ? "搜索收件箱星标" : "搜索星标邮件",
         MailFolder.AllInboxes => UnreadOnly ? "搜索所有收件箱的未读邮件" : "搜索所有收件箱",
         _ when UnreadOnly => "搜索收件箱的未读邮件",
         _ when external => "搜索当前邮箱文件夹",
@@ -23,7 +24,7 @@ internal sealed record MailboxQuery(MailFolder Folder, string Text, MailSearchFi
 
         long cursor = before?.EmailId ?? 0;
         if (UnreadOnly) return api.ListUnreadAsync(source.Account, cursor, Text, Field, ct);
-        if (Folder != MailFolder.AllInboxes && Text.Length != 0)
+        if (Folder is MailFolder.Inbox or MailFolder.Sent && Text.Length != 0)
             return api.SearchAllAsync(source.Account, Text, Field, cursor, ct);
         return api.ListAsync(source.Account, target, cursor, ct, Text, Field);
     }

@@ -18,7 +18,10 @@ public enum MailFolder { Inbox, Sent, Drafts, Starred, AllInboxes }
 public enum MailSearchField { Subject, Body, Sender, Recipient }
 
 public sealed record MailAccount(long AccountId, string Email, string Name, int AllReceive);
-public sealed record MailPage(MailMessage[] List, int? Total = null, bool? HasMore = null);
+public sealed record MailPage(MailMessage[] List, int? Total = null, bool? HasMore = null)
+{
+    public bool Scoped { get; init; }
+}
 public sealed record MailAttachment(string Key, string? Filename, int Type, string? MimeType)
 {
     public string DisplayName => string.IsNullOrWhiteSpace(Filename) ? "附件" : Filename;
@@ -31,6 +34,7 @@ public sealed class MailMessage : INotifyPropertyChanged
     private string? body;
     public event PropertyChangedEventHandler? PropertyChanged;
     public long EmailId { get; init; }
+    public long AccountId { get; init; }
     public string? ExternalFolder { get; init; }
     public uint ExternalUidValidity { get; init; }
     public string? ExternalMessageId { get; init; }
@@ -361,19 +365,17 @@ public sealed class MailApi : IDisposable
 
     public Task<MailPage> ListAsync(MailAccount account, MailFolder folder, long before, CancellationToken cancellationToken,
         string search = "", MailSearchField field = MailSearchField.Subject) =>
-        ListPageAsync(account, folder, before, PageSize, full: true, search, field, cancellationToken);
+        folder == MailFolder.Starred
+            ? ListStarredAsync(account, before, search, field, cancellationToken)
+            : ListPageAsync(account, folder, before, PageSize, full: true, search, field, cancellationToken);
 
     private Task<MailPage> ListPageAsync(MailAccount account, MailFolder folder, long before, int size, bool full,
         string search, MailSearchField field, CancellationToken cancellationToken)
     {
-        if (folder == MailFolder.Starred)
-        {
-            string starred = FormattableString.Invariant($"star/list?emailId={before}&size={PageSize}&full=1");
-            return RequestAsync<MailPage>(HttpMethod.Get, starred, null, cancellationToken);
-        }
         int type = folder == MailFolder.Sent ? 1 : 0;
-        string path = FormattableString.Invariant(
-            $"email/list?accountId={account.AccountId}&allReceive={account.AllReceive}&emailId={before}&size={size}&type={type}&timeSort=0&full={(full ? 1 : 0)}");
+        string path = folder == MailFolder.Starred
+            ? FormattableString.Invariant($"star/list?accountId={account.AccountId}&allReceive={account.AllReceive}&emailId={before}&size={size}&full=1")
+            : FormattableString.Invariant($"email/list?accountId={account.AccountId}&allReceive={account.AllReceive}&emailId={before}&size={size}&type={type}&timeSort=0&full={(full ? 1 : 0)}");
         if (!string.IsNullOrWhiteSpace(search))
         {
             var fieldName = field switch
@@ -388,27 +390,56 @@ public sealed class MailApi : IDisposable
         return RequestAsync<MailPage>(HttpMethod.Get, path, null, cancellationToken);
     }
 
+    private async Task<MailPage> ListStarredAsync(MailAccount account, long before, string search, MailSearchField field, CancellationToken ct)
+    {
+        Task<MailPage> Load(long cursor) =>
+            ListPageAsync(account, MailFolder.Starred, cursor, PageSize, true, search, field, ct);
+        var page = await Load(before).ConfigureAwait(false);
+        if (page.Scoped || (account.AllReceive == 1 && search.Length == 0)) return page;
+
+        // Older Workers return all starred items regardless of the account and query.
+        bool Matches(MailMessage row)
+        {
+            if (account.AllReceive != 1 && row.AccountId != account.AccountId) return false;
+            if (search.Length == 0) return true;
+            string? value = field switch
+            {
+                MailSearchField.Body => row.Body,
+                MailSearchField.Sender => row.SendEmail,
+                MailSearchField.Recipient => row.ToEmail,
+                _ => row.Subject
+            };
+            return value?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
+        }
+        return await FilterPagesAsync(page, before, PageSize, Load, Matches, ct).ConfigureAwait(false);
+    }
+
     internal async Task<MailPage> ListUnreadAsync(MailAccount account, long before, string search, MailSearchField field, CancellationToken ct)
     {
-        // The current Worker exposes read flags in its compact list, with a maximum batch of 50.
-        // Keep one result as lookahead so pagination can continue past runs of read messages.
         const int scanSize = 50;
+        Task<MailPage> Load(long cursor) =>
+            ListPageAsync(account, MailFolder.Inbox, cursor, scanSize, false, search, field, ct);
+        var first = await Load(before).ConfigureAwait(false);
+        var page = await FilterPagesAsync(first, before, scanSize, Load, row => row.IsUnread, ct).ConfigureAwait(false);
+        foreach (var row in page.List) row.IsSummary = true;
+        return page;
+    }
+
+    // Keep one matching result as lookahead, even across a page with no matches.
+    private static async Task<MailPage> FilterPagesAsync(MailPage page, long before, int scanSize,
+        Func<long, Task<MailPage>> load, Func<MailMessage, bool> include, CancellationToken ct)
+    {
         long cursor = before;
         var matches = new List<MailMessage>(PageSize + 1);
         while (matches.Count <= PageSize)
         {
             ct.ThrowIfCancellationRequested();
-            var page = await ListPageAsync(account, MailFolder.Inbox, cursor, scanSize, full: false, search, field, ct)
-                .ConfigureAwait(false);
             var rows = page.List.Where(row => row.EmailId > 0 && (cursor == 0 || row.EmailId < cursor))
                 .DistinctBy(row => row.EmailId).OrderByDescending(row => row.EmailId).ToArray();
-            foreach (var row in rows.Where(row => row.IsUnread).Take(PageSize + 1 - matches.Count))
-            {
-                row.IsSummary = true;
-                matches.Add(row);
-            }
-            if (rows.Length == 0 || page.List.Length < scanSize) break;
+            matches.AddRange(rows.Where(include).Take(PageSize + 1 - matches.Count));
+            if (matches.Count > PageSize || rows.Length == 0 || page.List.Length < scanSize) break;
             cursor = rows[^1].EmailId;
+            page = await load(cursor).ConfigureAwait(false);
         }
         bool more = matches.Count > PageSize;
         return new MailPage(matches.Take(PageSize).ToArray(), before == 0 && !more ? matches.Count : null, more);

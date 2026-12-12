@@ -33,6 +33,47 @@ internal static class MailboxQueryTests
             throw new InvalidOperationException("External search must not query the Neutbo mailbox.");
     }
 
+    public static async Task VerifyStarred()
+    {
+        var source = new MailboxSource(new MailAccount(4, "local@example.test", "Owner", 0));
+        var query = new MailboxQuery(MailFolder.Starred, "a+b", MailSearchField.Subject);
+        foreach (bool legacy in new[] { false, true })
+        {
+            var handler = new StarServer(legacy);
+            using var api = new MailApi(handler);
+            var page = await query.ReadAsync(api, source, new MailMessage { EmailId = 45 }, default);
+            if (page.List.Length != 1 || page.List[0].EmailId != 11 || !page.List[0].IsStarred ||
+                handler.Requests != (legacy ? 2 : 1) || !query.Hint(false).Contains("星标"))
+                throw new InvalidOperationException("Star filtering crossed mailbox or message scope.");
+        }
+    }
+
+    private sealed class StarServer(bool legacy) : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var uri = request.RequestUri!;
+            var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+            if (uri.AbsolutePath != "/api/star/list" || query["accountId"] != "4" || query["allReceive"] != "0" ||
+                query["searchType"] != "subject" || query["text"] != "a+b" || query["full"] != "1" ||
+                query["emailId"] != (Requests == 0 ? "45" : "25") || Requests >= 2)
+                throw new InvalidOperationException("Star search used a regular folder or lost the selection.");
+            Requests++;
+            var match = new { emailId = 11, accountId = 4, subject = "A+B", isStar = 1 };
+            object[] rows = legacy && Requests == 1
+                ? Enumerable.Range(25, MailApi.PageSize).Reverse().Select(id =>
+                    (object)new { emailId = id, accountId = id % 2 == 0 ? 7 : 4,
+                        subject = id % 2 == 0 ? "A+B" : "different", isStar = 1 }).ToArray()
+                : [match];
+            object data = legacy ? new { list = rows } : new { list = rows, scoped = true };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new { code = 200, data }))
+            });
+        }
+    }
+
     private sealed class ListServer : HttpMessageHandler
     {
         public List<string> Requests { get; } = [];
