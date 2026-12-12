@@ -121,6 +121,26 @@ String mailLocalId() {
   ).join();
 }
 
+extension LocalDraftSearch on Iterable<MailDraft> {
+  List<MailDraft> matchingDrafts({
+    required String? mailbox,
+    required String text,
+  }) {
+    final query = text.trim().toLowerCase();
+    bool matches(String value) => value.toLowerCase().contains(query);
+    return where((draft) {
+      if (mailbox != null && draft.mailbox != mailbox) return false;
+      return query.isEmpty ||
+          matches(nonempty(draft.subject, '（无主题）')) ||
+          matches(draft.to) ||
+          matches(draft.cc) ||
+          matches(draft.bcc) ||
+          matches(draft.body) ||
+          draft.attachments.any((file) => matches(file.name));
+    }).toList();
+  }
+}
+
 class MailDraft {
   MailDraft({
     String? id,

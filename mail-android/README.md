@@ -2,6 +2,10 @@
 
 安卓端可以登录 Neutbo Mail，按账号切换或在统一收件箱阅读邮件。底部可切换收件箱、未读、已发送、星标和草稿。支持搜索、多选标记已读或未读、回复、回复全部、转发，以及添加和保存附件。
 
+## 在本机查找草稿
+
+打开「草稿」后输入关键词，可以查找主题、正文、收件人、抄送、密送和附件名。选择一个邮箱后，搜索范围限于这个邮箱。离开草稿、切换账号或所选别名不再可用时，应用会清空搜索词。草稿搜索在设备上完成。
+
 ## 添加外部邮箱
 
 点击右上角的「外部邮箱」，选择服务。每台设备首次连接时单独授权。邮箱地址和显示名称通过 Neutbo Mail 服务同步。
@@ -10,7 +14,7 @@
 - **Gmail** 在 Google 官方界面选择账号并允许访问邮件。发布者需创建 Android OAuth 客户端，填写应用 ID `com.neutbo.mail` 和正式签名的 SHA-1。手机需要 Google Play 服务，测试账号需加入授权应用的测试名单。还可以使用应用专用密码。
 - **QQ 和 163** 使用「打开官方邮箱获取授权码」进入邮箱，在设置中开启 IMAP/SMTP 并生成授权码。回到 Neutbo Mail 输入邮箱地址和授权码。
 
-「使用 Google 登录」用于登录已有的 Neutbo Mail 账号。首次绑定可在 Neutbo Mail 网页完成。本分支的 Worker 复用了 Windows 版的 Google 登录接口。
+「使用 Google 登录」用于登录已有的 Neutbo Mail 账号。首次绑定可在 Neutbo Mail 网页完成。要在应用里收发 Gmail 邮件，请另行添加 Gmail。
 
 ## 构建正式版
 
@@ -21,6 +25,19 @@
 
 正式应用 ID 为 `com.neutbo.mail`，首次安装可以和试用版并存。后续发布需要沿用正式签名，并递增版本号中的构建编号。
 
-构建默认连接 `https://mail.neutbo.com`。测试可以通过 `--dart-define=NEUTBO_MAIL_ORIGIN=https://你的独立测试域名` 指向配套服务。附件安全下载和设置未读使用本分支新增的 Worker 接口。启用 Google 登录时，现有数据库需要应用 [客户端登录凭证表结构](../mail-worker/src/init/login-schema.js)，并配置与测试域名对应的 Google Web 客户端。新建测试库初始化时会建立这张表。上线前请在测试环境验证 Google 登录、四家外部邮箱的收发、附件下载、进程重启后的草稿和退出登录。
+构建默认连接 `https://mail.neutbo.com`。测试可通过 `--dart-define=NEUTBO_MAIL_ORIGIN=https://你的独立测试域名` 选择服务。
+
+### 配套服务检查
+
+官网的 [Worker 源码](https://github.com/huangwenbo007-ctrl/neutbo-mail/tree/main/mail-worker) 单独维护。自托管前请核对实际部署的版本。本仓库中的 Worker 快照可能缺少以下接口。
+
+| 功能 | 服务端需要提供 |
+| --- | --- |
+| Google 登录 | `/api/oauth/desktop/status`、`/api/oauth/desktop/google/start`、Google 回调及 `/api/oauth/desktop/exchange` |
+| 保存附件 | `GET /api/email/attachment`，按当前用户、邮件和附件编号返回文件 |
+| 标为未读 | `PUT /api/email/unread`，每次最多 50 个邮件编号 |
+| 按账号查看星标 | `GET /api/star/list` 支持账号范围、关键词和游标，返回 `data.scoped=true` |
+
+发布前在测试环境验证 Google 登录、外部邮箱收发、附件下载、未读和星标、进程重启后的草稿及退出登录。离线自动化测试覆盖草稿搜索，但无法代替真实邮箱授权。
 
 本地数据和权限设计见 [安全说明](SECURITY_NOTES.md)。

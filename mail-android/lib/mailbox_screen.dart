@@ -36,6 +36,7 @@ class _MailboxScreenState extends State<MailboxScreen> {
   MailFolder folder = MailFolder.inbox;
   MailSearchField field = MailSearchField.subject;
   MailQuery query = const MailQuery();
+  String _draftSearch = '';
   String? accountKey;
   final search = TextEditingController();
   final _rows = <String, _InboxRow>{};
@@ -145,7 +146,10 @@ class _MailboxScreenState extends State<MailboxScreen> {
         _rows.removeWhere((_, entry) => !keys.contains(entry.source.key));
         _pages.removeWhere((key, _) => !keys.contains(key));
         _failed.removeWhere((key, _) => !keys.contains(key));
-        if (accountKey != null && !keys.contains(accountKey)) accountKey = null;
+        if (accountKey != null && !keys.contains(accountKey)) {
+          accountKey = null;
+          _clearSearch();
+        }
       });
       final changed =
           oldKeys
@@ -241,12 +245,33 @@ class _MailboxScreenState extends State<MailboxScreen> {
     }
   }
 
+  void _submitSearch(String value) {
+    if (folder == MailFolder.drafts) {
+      if (_draftSearch != value) setState(() => _draftSearch = value);
+      return;
+    }
+    _reset(searchChoice: MailQuery(value.trim(), field));
+  }
+
+  void _clearSearch() {
+    search.clear();
+    _draftSearch = '';
+    query = const MailQuery();
+  }
+
   void _reset({
     MailFolder? folderChoice,
     MailQuery? searchChoice,
     String? key,
     bool changeAccount = false,
   }) {
+    final movingDrafts =
+        folderChoice != null &&
+        (folderChoice == MailFolder.drafts) != (folder == MailFolder.drafts);
+    // Local draft terms must never become a server or IMAP search.
+    if (movingDrafts || (changeAccount && key != accountKey)) {
+      _clearSearch();
+    }
     setState(() {
       if (folderChoice != null) folder = folderChoice;
       if (searchChoice != null) query = searchChoice;
@@ -561,14 +586,10 @@ class _MailboxScreenState extends State<MailboxScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final searchWords = query.text.toLowerCase();
-    final shownDrafts = drafts.where((draft) {
-      if (accountKey != null && draft.mailbox != accountKey) return false;
-      if (searchWords.isEmpty) return true;
-      return '${draft.subject} ${draft.to} ${draft.body}'
-          .toLowerCase()
-          .contains(searchWords);
-    }).toList();
+    final local = folder == MailFolder.drafts;
+    final shownDrafts = local
+        ? drafts.matchingDrafts(mailbox: accountKey, text: _draftSearch)
+        : const <MailDraft>[];
     final displayed = _rows.values.toList()
       ..sort((a, b) {
         final date = b.message.timestamp.compareTo(a.message.timestamp);
@@ -666,36 +687,43 @@ class _MailboxScreenState extends State<MailboxScreen> {
                     controller: search,
                     textInputAction: TextInputAction.search,
                     maxLength: 200,
-                    onSubmitted: (value) =>
-                        _reset(searchChoice: MailQuery(value.trim(), field)),
+                    onChanged: local ? _submitSearch : null,
+                    onSubmitted: _submitSearch,
                     decoration: InputDecoration(
-                      hintText: '搜索${folder.label}',
+                      hintText: local ? '搜索草稿、地址或附件名' : '搜索${folder.label}',
                       counterText: '',
                       prefixIcon: IconButton(
                         icon: const Icon(Icons.search),
                         tooltip: '搜索',
-                        onPressed: () => _reset(
-                          searchChoice: MailQuery(search.text.trim(), field),
-                        ),
+                        onPressed: () => _submitSearch(search.text),
                       ),
-                      suffixIcon: PopupMenuButton<MailSearchField>(
-                        tooltip: '搜索范围',
-                        icon: const Icon(Icons.tune, size: 20),
-                        onSelected: (value) {
-                          field = value;
-                          _reset(
-                            searchChoice: MailQuery(search.text.trim(), value),
-                          );
-                        },
-                        itemBuilder: (_) => [
-                          for (final item in MailSearchField.values)
-                            CheckedPopupMenuItem(
-                              value: item,
-                              checked: item == field,
-                              child: Text(item.label),
+                      suffixIcon: local
+                          ? (_draftSearch.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: '清除搜索',
+                                    icon: const Icon(Icons.clear, size: 20),
+                                    onPressed: () {
+                                      search.clear();
+                                      _submitSearch('');
+                                    },
+                                  ))
+                          : PopupMenuButton<MailSearchField>(
+                              tooltip: '搜索范围',
+                              icon: const Icon(Icons.tune, size: 20),
+                              onSelected: (value) {
+                                field = value;
+                                _submitSearch(search.text);
+                              },
+                              itemBuilder: (_) => [
+                                for (final item in MailSearchField.values)
+                                  CheckedPopupMenuItem(
+                                    value: item,
+                                    checked: item == field,
+                                    child: Text(item.label),
+                                  ),
+                              ],
                             ),
-                        ],
-                      ),
                     ),
                   ),
                 ],
@@ -753,15 +781,23 @@ class _MailboxScreenState extends State<MailboxScreen> {
                           ),
                         if (folder == MailFolder.drafts) ...[
                           if (!busy && shownDrafts.isEmpty)
-                            const _EmptyFolder('暂无草稿'),
+                            _EmptyFolder(
+                              _draftSearch.trim().isEmpty ? '暂无草稿' : '没有匹配的草稿',
+                            ),
                           for (final draft in shownDrafts)
                             ListTile(
                               leading: const Icon(Icons.drafts_outlined),
                               title: Text(nonempty(draft.subject, '（无主题）')),
                               subtitle: Text(
-                                draft.pendingSend
-                                    ? '发送状态待确认'
-                                    : nonempty(draft.to, '未填写收件人'),
+                                [
+                                  draft.pendingSend
+                                      ? '发送状态待确认'
+                                      : nonempty(draft.to, '未填写收件人'),
+                                  if (draft.attachments.isNotEmpty)
+                                    '附件  ${draft.attachments.map((file) => file.name).join('、')}',
+                                ].join('\n'),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                               ),
                               onTap: () => _compose(draft),
                               trailing: IconButton(
