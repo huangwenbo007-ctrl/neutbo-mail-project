@@ -25,9 +25,9 @@ flowchart LR
 
 | 场景 | Windows | Android | 配套服务 |
 | --- | --- | --- | --- |
-| 收件箱、未读及统一收件箱 | [MailboxQuery](../mail-windows/MailboxQuery.cs) 决定范围，[UnifiedInbox](../mail-windows/UnifiedInbox.cs) 合并各来源 | [邮箱界面](https://github.com/huangwenbo007-ctrl/neutbo-mail-project/blob/ccf0770fe0a3208962c48677b76c2ad2e679ae95/mail-android/lib/mailbox_screen.dart) 按来源保留分页状态 | Neutbo 使用 `GET /api/email/list` |
+| 收件箱、未读及统一收件箱 | [MailboxQuery](../mail-windows/MailboxQuery.cs) 决定范围，[UnifiedInbox](../mail-windows/UnifiedInbox.cs) 合并各来源 | [邮箱界面](https://github.com/huangwenbo007-ctrl/neutbo-mail-project/blob/e9d4de066a558c5316dc71b5dad1a22f19d51160/mail-android/lib/mailbox_screen.dart) 按来源保留分页状态 | Neutbo 使用 `GET /api/email/list` |
 | 星标 | [MailApi](../mail-windows/MailApi.cs) 优先使用服务端筛选，旧服务的完整分页结果在本机过滤 | 按邮箱或关键词查看需要服务端确认筛选范围 | `GET /api/star/list` 返回 `data.scoped`，旧版还能请求全部星标 |
-| 草稿 | [DraftStore](../mail-windows/DraftStore.cs) 搜索标题、地址、正文与附件名，Ctrl+S 保存后继续编辑 | [MailStore](https://github.com/huangwenbo007-ctrl/neutbo-mail-project/blob/ccf0770fe0a3208962c48677b76c2ad2e679ae95/mail-android/lib/mail_store.dart) 在设备上过滤并按邮件账号限制结果 | 无联网搜索请求 |
+| 草稿 | [DraftStore](../mail-windows/DraftStore.cs) 搜索标题、地址、正文与附件名，Ctrl+S 保存后继续编辑 | [MailStore](https://github.com/huangwenbo007-ctrl/neutbo-mail-project/blob/e9d4de066a558c5316dc71b5dad1a22f19d51160/mail-android/lib/mail_store.dart) 在设备上过滤并按邮件账号限制结果 | 无联网搜索请求 |
 | 图文邮件 | [RichMailReader](../mail-windows/RichMailReader.cs) 使用 WebView2，保留重试和文字回退 | 清理 HTML，禁用网页脚本，自动显示图文，保留截图 | 远端图片请求可能让图片提供方得知打开时间 |
 | 未读和附件 | 保留桌面端的批量已读和附件接口 | 标未读按最多 50 个编号分批，文件通过归属检查后下载 | `PUT /api/email/unread` 和 `GET /api/email/attachment`，见[服务端配套修改](https://github.com/huangwenbo007-ctrl/neutbo-mail/pull/26) |
 
@@ -54,7 +54,7 @@ dotnet publish mail-windows/NeutboMail.csproj -c Release -r win-x64 --self-conta
 
 ### Android 与服务端
 
-按[Android 构建说明](https://github.com/huangwenbo007-ctrl/neutbo-mail-project/blob/ccf0770fe0a3208962c48677b76c2ad2e679ae95/mail-android/README.md)执行静态分析和测试。先安装上一正式版，再用新版覆盖升级，检查签名、冷启动、草稿和外部邮箱。Google 登录和真实收发在独立测试账号下验证。
+按[Android 构建说明](https://github.com/huangwenbo007-ctrl/neutbo-mail-project/blob/e9d4de066a558c5316dc71b5dad1a22f19d51160/mail-android/README.md)执行静态分析和测试。先安装上一正式版，再用新版覆盖升级，检查签名、冷启动、草稿和外部邮箱。Google 登录和真实收发在独立测试账号下验证。
 
 在对应的官网仓库 `mail-worker` 目录运行 `pnpm test`，本地 D1 和 KV 测试通过后，再到隔离环境核对实际的附件存储后端。不需要通过线上账号调试。
 
@@ -64,7 +64,7 @@ dotnet publish mail-windows/NeutboMail.csproj -c Release -r win-x64 --self-conta
 
 ```powershell
 ./tools/Test-PublishedClients.ps1
-./tools/Test-PublishedClients.ps1 -WindowsFile ./Neutbo_Mail_Windows_0.8.5_x64.exe -AndroidFile ./Neutbo_Mail_0.2.11_ARM64.apk
+./tools/Test-PublishedClients.ps1 -WindowsFile ./Neutbo_Mail_Windows_0.8.6_x64.exe -AndroidFile ./Neutbo_Mail_0.2.12_ARM64.apk
 ```
 
 不提供本地文件时，只核对链接和 Release 元数据。正式发布时还应从公开地址下载文件后传入脚本，确认两条 `LocalFileVerified` 都为 `True`。校验值不能替代代码签名。
