@@ -5,6 +5,10 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -14,7 +18,10 @@ public enum MailFolder { Inbox, Sent, Drafts, Starred, AllInboxes }
 public enum MailSearchField { Subject, Body, Sender, Recipient }
 
 public sealed record MailAccount(long AccountId, string Email, string Name, int AllReceive);
-public sealed record MailPage(MailMessage[] List, int? Total = null, bool? HasMore = null);
+public sealed record MailPage(MailMessage[] List, int? Total = null, bool? HasMore = null)
+{
+    public bool Scoped { get; init; }
+}
 public sealed record MailAttachment(string Key, string? Filename, int Type, string? MimeType)
 {
     public string DisplayName => string.IsNullOrWhiteSpace(Filename) ? "附件" : Filename;
@@ -27,6 +34,7 @@ public sealed class MailMessage : INotifyPropertyChanged
     private string? body;
     public event PropertyChangedEventHandler? PropertyChanged;
     public long EmailId { get; init; }
+    public long AccountId { get; init; }
     public string? ExternalFolder { get; init; }
     public uint ExternalUidValidity { get; init; }
     public string? ExternalMessageId { get; init; }
@@ -70,6 +78,18 @@ public sealed class MailMessage : INotifyPropertyChanged
 
     public string SubjectLine => string.IsNullOrWhiteSpace(Subject) ? "（无主题）" : Subject;
     public string Correspondent => Type == 1 ? ToEmail ?? "收件人" : string.IsNullOrWhiteSpace(Name) ? SendEmail ?? "发件人" : Name;
+    internal string AddressLine
+    {
+        get
+        {
+            if (Type == 1) return "收件人  " + (string.IsNullOrWhiteSpace(ToEmail) ? "未显示" : ToEmail);
+            var name = Name?.Trim();
+            var address = SendEmail?.Trim();
+            if (string.IsNullOrEmpty(address)) return "发件人  " + (string.IsNullOrEmpty(name) ? "未显示" : name);
+            return string.IsNullOrEmpty(name) || name.Equals(address, StringComparison.OrdinalIgnoreCase)
+                ? "发件人  " + address : $"发件人  {name} <{address}>";
+        }
+    }
     public string Initial => string.IsNullOrWhiteSpace(Correspondent) ? "·" : StringInfo.GetNextTextElement(Correspondent, 0).ToUpperInvariant();
     internal DateTime TimestampUtc => DateTime.TryParse(CreateTime, CultureInfo.InvariantCulture,
         DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var utc) ? utc : DateTime.MinValue;
@@ -106,6 +126,129 @@ public static partial class MailText
         catch (RegexMatchTimeoutException) { return ""; }
     }
 
+    internal sealed record MessageLink(string Label, Uri Address);
+
+    [GeneratedRegex("""<a\b(?<attributes>(?:"[^"]*"|'[^']*'|[^'">])*)>(?<label>.*?)</a\s*>""",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 250)]
+    private static partial Regex Anchors();
+
+    [GeneratedRegex("""(?<name>[^\s=/<>]+)(?:\s*=\s*(?:"(?<value>[^"]*)"|'(?<value>[^']*)'|(?<value>[^\s"'=<>`]+)))?""",
+        RegexOptions.None, matchTimeoutMilliseconds: 250)]
+    private static partial Regex AnchorAttributes();
+
+    [GeneratedRegex(@"<!--[\s\S]*?-->", RegexOptions.None, matchTimeoutMilliseconds: 250)]
+    private static partial Regex Comments();
+
+    private const int MaxMessageLinks = 40;
+
+    [GeneratedRegex("""https?://[^\s<>"“”]+""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    private static partial Regex PlainUrls();
+
+    internal static IReadOnlyList<MessageLink> GetLinks(string? html, string? plainText = null)
+    {
+        var links = new List<MessageLink>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        void AddLink(string target, string label)
+        {
+            if (target.Any(char.IsControl) || target.Contains('\\') ||
+                !Uri.TryCreate(target, UriKind.Absolute, out var address) ||
+                address.Scheme is not ("http" or "https") || address.Host.Length == 0 ||
+                address.UserInfo.Length != 0 || !seen.Add(address.AbsoluteUri)) return;
+
+            label = string.Concat(label.Where(c => !char.IsControl(c) &&
+                CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.Format));
+            links.Add(new MessageLink(label[..Math.Min(label.Length, 80)], address));
+        }
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(html))
+            {
+                var markup = Comments().Replace(NonContent().Replace(html, ""), "");
+                foreach (Match link in Anchors().Matches(markup))
+                {
+                    var href = AnchorAttributes().Matches(link.Groups["attributes"].Value)
+                        .FirstOrDefault(attribute => attribute.Groups["name"].Value.Equals("href", StringComparison.OrdinalIgnoreCase));
+                    if (href == null) continue;
+
+                    AddLink(WebUtility.HtmlDecode(href.Groups["value"].Value).Trim(), FromHtml(link.Groups["label"].Value));
+                    if (links.Count == MaxMessageLinks) return links;
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException) { }
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(plainText))
+            {
+                foreach (Match url in PlainUrls().Matches(plainText))
+                {
+                    AddLink(url.Value.TrimEnd('.', ',', '。', '，', '；', '！', '）', '】'), "");
+                    if (links.Count == MaxMessageLinks) break;
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException) { }
+        return links;
+    }
+
+    [GeneratedRegex("""<img(?=\s|/?>)(?<attributes>(?:"[^"]*"|'[^']*'|[^'">])*)>""",
+        RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    private static partial Regex ImageTags();
+
+    internal static string PrepareReaderImages(MailMessage message, string origin, ISet<string> inlineImages)
+    {
+        var html = message.Content ?? "";
+        if (html.Length == 0) return html;
+        var allowed = (message.AttList ?? []).Where(item => item.Type == 1)
+            .Select(item => item.Key).ToHashSet(StringComparer.Ordinal);
+        try
+        {
+            return ImageTags().Replace(html, image =>
+            {
+                var attributes = image.Groups["attributes"];
+                var source = AnchorAttributes().Matches(attributes.Value).FirstOrDefault(attribute =>
+                    attribute.Groups["name"].Value.Equals("src", StringComparison.OrdinalIgnoreCase));
+                if (source == null || !source.Groups["value"].Success) return image.Value;
+
+                var target = WebUtility.HtmlDecode(source.Groups["value"].Value).Trim();
+                if (target.Contains('\\') || target.Any(char.IsControl)) return image.Value;
+                string? replacement = null;
+                const string prefix = "attachments/";
+                var key = target.StartsWith("{{domain}}", StringComparison.Ordinal) ? target[10..] : target.TrimStart('/');
+                if (key.StartsWith(prefix, StringComparison.Ordinal) && allowed.Contains(key))
+                {
+                    var file = key[prefix.Length..];
+                    if (file.Length > 0 && file is not ("." or "..") && !file.Contains('/'))
+                    {
+                        replacement = origin + "/" + prefix + Uri.EscapeDataString(file);
+                        inlineImages.Add(replacement);
+                    }
+                }
+                else if (target.StartsWith("//", StringComparison.Ordinal))
+                {
+                    replacement = "https:" + target;
+                }
+                else if (target.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                {
+                    replacement = "https" + target[4..];
+                }
+
+                if (replacement == null) return image.Value;
+                var start = attributes.Index - image.Index + source.Index;
+                return image.Value[..start] + "src=\"" + WebUtility.HtmlEncode(replacement) + "\"" +
+                    image.Value[(start + source.Length)..];
+            });
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            inlineImages.Clear();
+            return html;
+        }
+    }
+
     public static string ToHtml(string text) =>
         "<div>" + WebUtility.HtmlEncode(text).ReplaceLineEndings("<br>") + "</div>";
 }
@@ -117,7 +260,11 @@ public sealed class MailApiException(string message, int code) : Exception(messa
 
 public sealed class MailApi : IDisposable
 {
-    private const string Origin = "https://mail.neutbo.com";
+    private const string ProductionOrigin = "https://mail.neutbo.com";
+    private static readonly string Origin = ConfiguredOrigin();
+    internal static string ReaderOrigin => Origin;
+    internal static bool IsPreview => Origin != ProductionOrigin;
+    internal static string LocalStorageFolder => IsPreview ? "NeutboMailPreview" : "NeutboMail";
     public const int PageSize = 20;
     internal const int AttachmentCountLimit = 10;
     internal const int AttachmentSizeLimit = 18 * 1024 * 1024;
@@ -127,14 +274,80 @@ public sealed class MailApi : IDisposable
 
     private sealed record Envelope(int Code, string? Message, JsonElement Data);
     private sealed record SignInResult(string Token);
+    private sealed record DesktopLoginStatus(bool Enabled);
     private sealed record Profile(MailAccount Account);
 
     public MailApi() : this(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { }
     public MailApi(HttpMessageHandler handler) => http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(25) };
 
+    private static string ConfiguredOrigin()
+    {
+        string? configured = typeof(MailApi).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .SingleOrDefault(attribute => attribute.Key == "MailServerOrigin")?.Value;
+        if (configured == null) return ProductionOrigin;
+        if (!Uri.TryCreate(configured, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+            uri.UserInfo.Length != 0 || uri.PathAndQuery != "/" || uri.Fragment.Length != 0)
+            throw new InvalidOperationException("The mailbox server must be an HTTPS origin.");
+        return uri.GetLeftPart(UriPartial.Authority);
+    }
+
     public async Task<MailAccount> SignInAsync(string email, string password, CancellationToken cancellationToken)
     {
         var result = await RequestAsync<SignInResult>(HttpMethod.Post, "login", new { email, password }, cancellationToken);
+        return await LoadSignedInAccountAsync(result, cancellationToken);
+    }
+
+    internal async Task<MailAccount> SignInWithGoogleAsync(CancellationToken cancellationToken, Action<Uri>? openBrowser = null)
+    {
+        const string unavailable = "当前服务器尚未启用 Windows Google 登录。";
+        DesktopLoginStatus status;
+        try
+        {
+            status = await RequestAsync<DesktopLoginStatus>(HttpMethod.Get, "oauth/desktop/status", null, cancellationToken);
+        }
+        catch (MailApiException error) when (error.Code == 404)
+        {
+            throw new MailApiException(unavailable, 503);
+        }
+        if (!status.Enabled) throw new MailApiException(unavailable, 503);
+
+        string state = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        string verifier = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        string challenge = Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(5));
+        try
+        {
+            using var listener = new LoopbackAuthorization("127.0.0.1");
+            string query = FormattableString.Invariant($"?port={listener.RedirectUri.Port}&state={state}&challenge={challenge}");
+            timeout.Token.ThrowIfCancellationRequested();
+            (openBrowser ?? LoopbackAuthorization.OpenBrowser)(new Uri(Origin + "/api/oauth/desktop/google/start" + query));
+            var callback = await listener.ReceiveAsync(state, timeout.Token);
+            if (callback.Code is not { Length: 64 } code)
+            {
+                string message = callback.Error switch
+                {
+                    "bind_required" => "请先在 Neutbo Mail 网页使用 Google 登录，并完成邮箱绑定。",
+                    "access_denied" => "已取消 Google 登录。",
+                    _ => "未能完成 Google 登录，请返回这里重试。"
+                };
+                throw new MailApiException(message, 422);
+            }
+            var result = await RequestAsync<SignInResult>(HttpMethod.Post, "oauth/desktop/exchange", new { code, verifier }, timeout.Token);
+            return await LoadSignedInAccountAsync(result, timeout.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            throw new MailApiException("等待 Google 登录超时，请重试。", 408);
+        }
+        catch (SocketException)
+        {
+            throw new MailApiException("Windows 无法接收浏览器的登录结果，请重试。", 503);
+        }
+    }
+
+    private async Task<MailAccount> LoadSignedInAccountAsync(SignInResult result, CancellationToken cancellationToken)
+    {
         if (string.IsNullOrWhiteSpace(result.Token)) throw new MailApiException("登录响应缺少会话信息。", 502);
         token = result.Token;
         try
@@ -152,19 +365,17 @@ public sealed class MailApi : IDisposable
 
     public Task<MailPage> ListAsync(MailAccount account, MailFolder folder, long before, CancellationToken cancellationToken,
         string search = "", MailSearchField field = MailSearchField.Subject) =>
-        ListPageAsync(account, folder, before, PageSize, full: true, search, field, cancellationToken);
+        folder == MailFolder.Starred
+            ? ListStarredAsync(account, before, search, field, cancellationToken)
+            : ListPageAsync(account, folder, before, PageSize, full: true, search, field, cancellationToken);
 
     private Task<MailPage> ListPageAsync(MailAccount account, MailFolder folder, long before, int size, bool full,
         string search, MailSearchField field, CancellationToken cancellationToken)
     {
-        if (folder == MailFolder.Starred)
-        {
-            string starred = FormattableString.Invariant($"star/list?emailId={before}&size={PageSize}&full=1");
-            return RequestAsync<MailPage>(HttpMethod.Get, starred, null, cancellationToken);
-        }
         int type = folder == MailFolder.Sent ? 1 : 0;
-        string path = FormattableString.Invariant(
-            $"email/list?accountId={account.AccountId}&allReceive={account.AllReceive}&emailId={before}&size={size}&type={type}&timeSort=0&full={(full ? 1 : 0)}");
+        string path = folder == MailFolder.Starred
+            ? FormattableString.Invariant($"star/list?accountId={account.AccountId}&allReceive={account.AllReceive}&emailId={before}&size={size}&full=1")
+            : FormattableString.Invariant($"email/list?accountId={account.AccountId}&allReceive={account.AllReceive}&emailId={before}&size={size}&type={type}&timeSort=0&full={(full ? 1 : 0)}");
         if (!string.IsNullOrWhiteSpace(search))
         {
             var fieldName = field switch
@@ -179,27 +390,56 @@ public sealed class MailApi : IDisposable
         return RequestAsync<MailPage>(HttpMethod.Get, path, null, cancellationToken);
     }
 
+    private async Task<MailPage> ListStarredAsync(MailAccount account, long before, string search, MailSearchField field, CancellationToken ct)
+    {
+        Task<MailPage> Load(long cursor) =>
+            ListPageAsync(account, MailFolder.Starred, cursor, PageSize, true, search, field, ct);
+        var page = await Load(before).ConfigureAwait(false);
+        if (page.Scoped || (account.AllReceive == 1 && search.Length == 0)) return page;
+
+        // Older Workers return all starred items regardless of the account and query.
+        bool Matches(MailMessage row)
+        {
+            if (account.AllReceive != 1 && row.AccountId != account.AccountId) return false;
+            if (search.Length == 0) return true;
+            string? value = field switch
+            {
+                MailSearchField.Body => row.Body,
+                MailSearchField.Sender => row.SendEmail,
+                MailSearchField.Recipient => row.ToEmail,
+                _ => row.Subject
+            };
+            return value?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
+        }
+        return await FilterPagesAsync(page, before, PageSize, Load, Matches, ct).ConfigureAwait(false);
+    }
+
     internal async Task<MailPage> ListUnreadAsync(MailAccount account, long before, string search, MailSearchField field, CancellationToken ct)
     {
-        // The current Worker exposes read flags in its compact list, with a maximum batch of 50.
-        // Keep one result as lookahead so pagination can continue past runs of read messages.
         const int scanSize = 50;
+        Task<MailPage> Load(long cursor) =>
+            ListPageAsync(account, MailFolder.Inbox, cursor, scanSize, false, search, field, ct);
+        var first = await Load(before).ConfigureAwait(false);
+        var page = await FilterPagesAsync(first, before, scanSize, Load, row => row.IsUnread, ct).ConfigureAwait(false);
+        foreach (var row in page.List) row.IsSummary = true;
+        return page;
+    }
+
+    // Keep one matching result as lookahead, even across a page with no matches.
+    private static async Task<MailPage> FilterPagesAsync(MailPage page, long before, int scanSize,
+        Func<long, Task<MailPage>> load, Func<MailMessage, bool> include, CancellationToken ct)
+    {
         long cursor = before;
         var matches = new List<MailMessage>(PageSize + 1);
         while (matches.Count <= PageSize)
         {
             ct.ThrowIfCancellationRequested();
-            var page = await ListPageAsync(account, MailFolder.Inbox, cursor, scanSize, full: false, search, field, ct)
-                .ConfigureAwait(false);
             var rows = page.List.Where(row => row.EmailId > 0 && (cursor == 0 || row.EmailId < cursor))
                 .DistinctBy(row => row.EmailId).OrderByDescending(row => row.EmailId).ToArray();
-            foreach (var row in rows.Where(row => row.IsUnread).Take(PageSize + 1 - matches.Count))
-            {
-                row.IsSummary = true;
-                matches.Add(row);
-            }
-            if (rows.Length == 0 || page.List.Length < scanSize) break;
+            matches.AddRange(rows.Where(include).Take(PageSize + 1 - matches.Count));
+            if (matches.Count > PageSize || rows.Length == 0 || page.List.Length < scanSize) break;
             cursor = rows[^1].EmailId;
+            page = await load(cursor).ConfigureAwait(false);
         }
         bool more = matches.Count > PageSize;
         return new MailPage(matches.Take(PageSize).ToArray(), before == 0 && !more ? matches.Count : null, more);

@@ -11,6 +11,8 @@ internal partial class ReadMessageWindow : Window
     private readonly Action<MailMessage, bool> openComposer;
     private readonly CancellationTokenSource lifetime;
     private readonly CancellationToken token;
+    private readonly RichMailReader richReader;
+    private readonly MailTranslationView translationView;
     private MailMessage? message;
     private bool saving;
     internal event EventHandler? MarkedRead;
@@ -26,15 +28,19 @@ internal partial class ReadMessageWindow : Window
         token = lifetime.Token;
 
         InitializeComponent();
+        richReader = new RichMailReader(ReadRenderHost, ReadBody, ReadLinkPanel);
+        translationView = new MailTranslationView(ReadTranslate, ReadBody, richReader, value => ReadStatus.Text = value);
         Title = summary.SubjectLine + " - Neutbo Mail";
         ReadSubject.Text = summary.SubjectLine;
         ReadAccount.Text = "邮箱  " + source.Account.Email;
-        ReadSender.Text = summary.Type == 1 ? "收件人  " + summary.ToEmail : "发件人  " + summary.SendEmail;
+        ReadSender.Text = summary.AddressLine;
         ReadDate.Text = summary.DateLabel;
         if (ready != null || (source.Connection == null && !summary.IsSummary)) Display(ready ?? summary);
         Loaded += async (_, _) => await LoadAsync();
         Closed += (_, _) =>
         {
+            translationView.SetMessage(null);
+            richReader.Dispose();
             lifetime.Cancel();
             lifetime.Dispose();
         };
@@ -74,15 +80,21 @@ internal partial class ReadMessageWindow : Window
     private void Display(MailMessage detail)
     {
         message = detail;
+        richReader.Show(detail);
+        translationView.SetMessage(detail);
         ReadBody.Text = string.IsNullOrWhiteSpace(detail.Body) ? "这封邮件没有可显示的文本正文。" : detail.Body;
         ReadReply.IsEnabled = DesktopMailActions.CanReply(detail);
         ReadForward.IsEnabled = true;
-        ReadCopy.IsEnabled = !string.IsNullOrWhiteSpace(detail.SendEmail);
+        ReadSender.Text = detail.AddressLine;
+        ReadCopy.IsEnabled = detail.Type == 0 && !string.IsNullOrWhiteSpace(detail.SendEmail);
+        ReadCopy.Visibility = ReadCopy.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         var files = detail.AttList?.Where(attachment => attachment.Type == 0).ToArray() ?? [];
         ReadAttachments.ItemsSource = files;
         ReadAttachmentArea.Header = $"附件（{files.Length}）";
         ReadAttachmentArea.Visibility = files.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
+
+    private async void TranslateMail_Click(object sender, RoutedEventArgs e) => await translationView.ToggleAsync();
 
     private void Reply_Click(object sender, RoutedEventArgs e)
     {

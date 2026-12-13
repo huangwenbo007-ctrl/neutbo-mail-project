@@ -28,6 +28,13 @@ public sealed record MailDraft(Guid Id, string To, string Cc, string Bcc, string
 
     public static MailDraft Blank() => new(Guid.NewGuid(), "", "", "", "", "", "", 0, [], DateTimeOffset.Now);
 
+    internal bool Matches(string query)
+    {
+        bool Includes(string value) => value.Contains(query, StringComparison.OrdinalIgnoreCase);
+        return query.Length == 0 || Includes(SubjectLine) || Includes(To) || Includes(Cc) ||
+            Includes(Bcc) || Includes(Body) || Files.Any(file => Includes(file.Filename));
+    }
+
     public static MailDraft FromMessage(MailMessage message, bool forward)
     {
         var draft = Blank();
@@ -57,24 +64,33 @@ public sealed class DraftStore
     private readonly string root;
 
     public DraftStore(string? root = null) => this.root = root ??
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeutboMail", "Drafts");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), MailApi.LocalStorageFolder, "Drafts");
 
-    public IReadOnlyList<MailDraft> List(MailAccount account, Action? unreadable = null)
+    public IReadOnlyList<MailDraft> List(MailAccount account, Action? unreadable = null) =>
+        Search(account, "", unreadable);
+
+    public IReadOnlyList<MailDraft> Search(MailAccount account, string query, Action? unreadable = null,
+        CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        query = query.Trim();
         var directory = AccountDirectory(account);
         if (!Directory.Exists(directory)) return [];
         var list = new List<MailDraft>();
         foreach (var filename in Directory.EnumerateFiles(directory, "*.draft"))
         {
+            ct.ThrowIfCancellationRequested();
             try
             {
                 var plain = ProtectedData.Unprotect(File.ReadAllBytes(filename), Purpose, DataProtectionScope.CurrentUser);
                 try
                 {
                     var draft = JsonSerializer.Deserialize<MailDraft>(plain);
-                    if (draft != null && Path.GetFileNameWithoutExtension(filename) == draft.Id.ToString("N"))
-                        list.Add(draft);
-                    else unreadable?.Invoke();
+                    if (draft is not { To: not null, Cc: not null, Bcc: not null, Body: not null, Files: not null } ||
+                        draft.Files.Any(f => f is not { Filename: not null, Location: not null }) ||
+                        Path.GetFileNameWithoutExtension(filename) != draft.Id.ToString("N"))
+                        unreadable?.Invoke();
+                    else if (draft.Matches(query)) list.Add(draft);
                 }
                 finally { CryptographicOperations.ZeroMemory(plain); }
             }

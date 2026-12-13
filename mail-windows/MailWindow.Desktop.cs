@@ -60,7 +60,7 @@ public partial class MailWindow
         var row = MessageRowAt(e.OriginalSource);
         rightClickOnMessage = row != null;
         if (row == null) return;
-        if (!row.IsSelected) SelectOnlyRow(row);
+        if (!row.IsSelected) SelectForTriage(() => SelectOnlyRow(row));
         if (SingleSelection != null) row.Focus();
     }
 
@@ -95,7 +95,7 @@ public partial class MailWindow
     private void SelectOnlyRow(ListBoxItem row)
     {
         if (row.IsSelected && Messages.SelectedItems.Count == 1) return;
-        Messages.SelectedItems.Clear();
+        if (Messages.SelectionMode != SelectionMode.Single) Messages.SelectedItems.Clear();
         row.IsSelected = true;
     }
 
@@ -128,7 +128,7 @@ public partial class MailWindow
         MenuStar.Header = StarButton.Content;
         MenuStar.IsEnabled = StarButton.IsEnabled;
         MenuStar.Visibility = mail ? StarButton.Visibility : Visibility.Collapsed;
-        MenuCopySender.Visibility = mail ? Visibility.Visible : Visibility.Collapsed;
+        MenuCopySender.Visibility = mail && openedMessage != null ? CopySenderButton.Visibility : Visibility.Collapsed;
         MenuCopySender.IsEnabled = !string.IsNullOrWhiteSpace(openedMessage?.SendEmail);
         UpdateTriageCommands();
     }
@@ -184,15 +184,25 @@ public partial class MailWindow
             : new ComposeWindow(sendingMailbox.SendAsync, sender, draftStore, draft, session.Token);
         window.ShowInTaskbar = ShowInTaskbar;
         editors.Add(draft.Id, window);
+        bool SameMailbox() => !closed && !closingWorkWindows && ReferenceEquals(account, owner) &&
+            ActiveAccount?.Email.Equals(sender.Email, StringComparison.OrdinalIgnoreCase) == true;
+        window.SavedInPlace += async (_, _) =>
+        {
+            if (SameMailbox() && folder == MailFolder.Drafts)
+                await LoadMessagesAsync(append: false);
+        };
         window.Closed += async (_, _) =>
         {
             editors.Remove(draft.Id);
-            if (closed || closingWorkWindows || !ReferenceEquals(account, owner)) return;
-            bool sameMailbox = ActiveAccount?.Email.Equals(sender.Email, StringComparison.OrdinalIgnoreCase) == true;
-            if (sameMailbox && ((window.WasSent && folder == MailFolder.Sent) ||
-                ((window.WasSent || window.DraftSaved) && folder == MailFolder.Drafts)))
-                await LoadMessagesAsync(append: false);
-            if (closed || !ReferenceEquals(account, owner)) return;
+            if (!SameMailbox()) return;
+            if ((window.WasSent && folder == MailFolder.Sent) ||
+                ((window.WasSent || window.DraftSaved) && folder == MailFolder.Drafts))
+            {
+                var refresh = LoadMessagesAsync(append: false);
+                int request = listRequest;
+                await refresh;
+                if (!SameMailbox() || request != listRequest) return;
+            }
             if (window.WasSent)
             {
                 MailboxStatus.Text = window.DeliveryNotice ?? "邮件已发送";

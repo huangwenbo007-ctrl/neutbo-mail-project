@@ -16,9 +16,10 @@ public partial class MailWindow : Window
     private readonly DraftStore draftStore;
     private readonly ExternalCredentialStore credentials = new();
     private readonly ExternalOAuth externalOAuth = new();
-    private readonly Func<ExternalMailboxConfig, Func<CancellationToken, Task<string>>, IExternalMailbox> openExternalMailbox;
+    private readonly Func<ExternalMailboxConfig, ExternalAuthorization, IExternalMailbox> openExternalMailbox;
     private readonly ObservableCollection<MailMessage> messages = [];
     private CancellationTokenSource session = new();
+    private CancellationTokenSource? googleSignIn;
     private CancellationTokenSource? listLoad;
     private CancellationTokenSource? messageLoad;
     private MailAccount? account;
@@ -26,6 +27,8 @@ public partial class MailWindow : Window
     private IExternalMailbox? external;
     private Dictionary<string, LinkedMailbox> linkedMailboxes = new(StringComparer.Ordinal);
     private UnifiedInbox? unifiedInbox;
+    private readonly RichMailReader richReader;
+    private readonly MailTranslationView translationView;
     private MailMessage? openedMessage;
     private bool settingMailboxPicker;
     private int mailboxRequest;
@@ -51,7 +54,7 @@ public partial class MailWindow : Window
         : this(api, draftStore, layoutStore, (config, authorize) => new ExternalMailbox(config, authorize)) { }
 
     internal MailWindow(MailApi api, DraftStore? draftStore, MailboxLayoutStore layoutStore,
-        Func<ExternalMailboxConfig, Func<CancellationToken, Task<string>>, IExternalMailbox> openExternalMailbox)
+        Func<ExternalMailboxConfig, ExternalAuthorization, IExternalMailbox> openExternalMailbox)
     {
         this.api = api;
         this.draftStore = draftStore ?? new DraftStore();
@@ -59,11 +62,19 @@ public partial class MailWindow : Window
         this.openExternalMailbox = openExternalMailbox;
         layout = layoutStore.Load();
         InitializeComponent();
+        richReader = new RichMailReader(MessageRenderHost, MessageBody, MessageLinkPanel);
+        translationView = new MailTranslationView(TranslateButton, MessageBody, richReader, value => MailboxStatus.Text = value);
+        Closed += (_, _) => { translationView.SetMessage(null); richReader.Dispose(); };
+        if (MailApi.IsPreview)
+        {
+            Title = "Neutbo Mail 测试版";
+            LoginEdition.Text = "Windows 邮箱测试版";
+        }
         Messages.ItemsSource = messages;
         ApplyLayout();
         UpdateStarButton();
         Closing += MainWindow_Closing;
-        Loaded += (_, _) => EmailInput.Focus();
+        Loaded += (_, _) => LoginHeading.Focus();
         Closed += (_, _) =>
         {
             closed = true;
@@ -81,29 +92,53 @@ public partial class MailWindow : Window
         var password = PasswordInput.Password;
         if (!MailAddress.TryCreate(email, out var parsed) || parsed.Address != email || password.Length == 0)
         {
-            LoginStatus.Text = "请输入有效的邮箱地址和密码。";
+            SetLoginStatus("请输入有效的邮箱地址和密码。");
             return;
         }
+        await CompleteSignInAsync(ct => api.SignInAsync(email, password, ct), session.Token);
+    }
 
+    private async void GoogleSignIn_Click(object sender, RoutedEventArgs e)
+    {
+        if (googleSignIn != null)
+        {
+            googleSignIn.Cancel();
+            return;
+        }
+        if (!LoginButton.IsEnabled) return;
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+        googleSignIn = attempt;
+        try { await CompleteSignInAsync(ct => api.SignInWithGoogleAsync(ct), attempt.Token, google: true); }
+        finally { googleSignIn = null; }
+    }
+
+    private async Task CompleteSignInAsync(Func<CancellationToken, Task<MailAccount>> authenticate,
+        CancellationToken cancellationToken, bool google = false)
+    {
         LoginButton.IsEnabled = false;
-        LoginButton.Content = "登录中…";
-        LoginStatus.Text = "";
+        GoogleSignInButton.IsEnabled = google;
+        if (google) GoogleSignInButton.Content = "取消 Google 登录";
+        else LoginButton.Content = "登录中…";
+        SetLoginStatus(google ? "请在浏览器中完成 Google 登录，然后返回这里。" : "", error: false);
         try
         {
-            account = await api.SignInAsync(email, password, session.Token);
+            account = await authenticate(cancellationToken);
             if (closed) return;
-            EmailInput.Text = email;
+            EmailInput.Text = account.Email;
             PasswordInput.Clear();
-            MailboxName.Text = string.IsNullOrWhiteSpace(account.Name) ? account.Email : account.Name;
-            MailboxAddress.Text = account.Email;
+            SetActiveMailbox(null);
             LoginView.Visibility = Visibility.Collapsed;
             MailboxView.Visibility = Visibility.Visible;
             await LoadMessagesAsync(append: false);
             if (!closed && account != null) await RefreshMailboxPickerAsync(account, initial: true);
         }
+        catch (OperationCanceledException) when (google && cancellationToken.IsCancellationRequested)
+        {
+            if (!closed) SetLoginStatus("已取消 Google 登录。", error: false);
+        }
         catch (Exception error) when (IsRequestError(error))
         {
-            if (!closed) LoginStatus.Text = Describe(error);
+            if (!closed) SetLoginStatus(Describe(error));
         }
         finally
         {
@@ -111,8 +146,16 @@ public partial class MailWindow : Window
             {
                 LoginButton.IsEnabled = true;
                 LoginButton.Content = "登录";
+                GoogleSignInButton.IsEnabled = true;
+                GoogleSignInButton.Content = "使用 Google 登录";
             }
         }
+    }
+
+    private void SetLoginStatus(string message, bool error = true)
+    {
+        LoginStatus.SetResourceReference(TextBlock.ForegroundProperty, error ? "Error" : "Muted");
+        LoginStatus.Text = message;
     }
 
     private async void SignOut_Click(object sender, RoutedEventArgs e)
@@ -161,9 +204,9 @@ public partial class MailWindow : Window
         folder = MailFolder.Inbox;
         MailboxView.Visibility = Visibility.Collapsed;
         LoginView.Visibility = Visibility.Visible;
-        LoginStatus.Text = message;
+        SetLoginStatus(message);
         PasswordInput.Clear();
-        PasswordInput.Focus();
+        LoginHeading.Focus();
     }
 
     private async Task RefreshMailboxPickerAsync(MailAccount owner, bool initial = false, IReadOnlySet<string>? reconnected = null)
@@ -237,7 +280,7 @@ public partial class MailWindow : Window
         finally { settingMailboxPicker = false; }
     }
 
-    private async void ManageMailboxes_Click(object sender, RoutedEventArgs e)
+    private async void AddExternalMailbox_Click(object sender, RoutedEventArgs e)
     {
         if (account is not { } owner) return;
         var manager = new ExternalAccountsWindow(api, owner, credentials, externalOAuth, session.Token) { Owner = this };
@@ -260,7 +303,7 @@ public partial class MailWindow : Window
         var authorization = new ExternalAuthorization(externalOAuth, config, saved,
             updated => credentials.Save(owner, config, updated));
         var profile = new MailAccount(owner.AccountId, config.Email, config.Name, 0);
-        return new(config, new MailboxSource(profile, openExternalMailbox(config, authorization.GetAsync)));
+        return new(config, new MailboxSource(profile, openExternalMailbox(config, authorization)));
     }
 
     private async Task SwitchMailboxAsync(ExternalMailboxConfig? config)
@@ -270,7 +313,7 @@ public partial class MailWindow : Window
         if (config != null && !linkedMailboxes.TryGetValue(config.Id, out selected))
         {
             SetMailboxChoices(owner, MailboxPicker.Items.Cast<MailboxChoice>().Select(choice => choice.Config).OfType<ExternalMailboxConfig>().ToArray());
-            MailboxStatus.Text = "请在管理邮箱中为此电脑完成授权。";
+            MailboxStatus.Text = "请打开「添加外部邮箱」，选择该账号并完成授权。";
             return;
         }
         SetActiveMailbox(selected);
@@ -283,7 +326,8 @@ public partial class MailWindow : Window
     {
         external = selected?.Source.Connection;
         externalConfig = selected?.Config;
-        StarTab.Visibility = external == null ? Visibility.Visible : Visibility.Collapsed;
+        StarTabLabel.Text = external == null ? "星标邮件" : "收件箱星标";
+        AutomationProperties.SetName(StarTab, StarTabLabel.Text);
         var display = ActiveAccount!;
         MailboxName.Text = string.IsNullOrWhiteSpace(display.Name) ? display.Email : display.Name;
         MailboxAddress.Text = display.Email;
@@ -320,10 +364,16 @@ public partial class MailWindow : Window
 
     private async void SearchInput_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter) return;
+        if (e.Key is not (Key.Enter or Key.Escape) || e.IsRepeat) return;
         e.Handled = true;
-        await SearchAsync();
+        if (e.Key == Key.Escape) await ClearSearchAsync();
+        else await SearchAsync();
     }
+
+    private void SearchInput_TextChanged(object sender, TextChangedEventArgs e) => UpdateClearSearch();
+
+    private void UpdateClearSearch() => ClearSearchButton.Visibility =
+        search.Length == 0 && SearchInput.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
     private async Task SearchAsync()
     {
@@ -332,44 +382,54 @@ public partial class MailWindow : Window
         await LoadMessagesAsync(append: false);
     }
 
-    private async void ClearSearch_Click(object sender, RoutedEventArgs e)
+    private async void ClearSearch_Click(object sender, RoutedEventArgs e) => await ClearSearchAsync();
+
+    private async Task ClearSearchAsync()
     {
-        SearchInput.Clear();
+        bool reload = search.Length != 0;
         search = "";
-        await LoadMessagesAsync(append: false);
+        SearchInput.Clear();
+        UpdateClearSearch();
+        SearchInput.Focus();
+        if (reload) await LoadMessagesAsync(append: false);
     }
 
     private async void Refresh_Click(object sender, RoutedEventArgs e) => await LoadMessagesAsync(append: false);
     private async void LoadMore_Click(object sender, RoutedEventArgs e) => await LoadMessagesAsync(append: true);
+    private async void RetryInbox_Click(object sender, RoutedEventArgs e) => await LoadMessagesAsync(append: false, retryFailed: true);
 
-    private async Task LoadMessagesAsync(bool append)
+    private async Task LoadMessagesAsync(bool append, bool retryFailed = false)
     {
         var selectedAccount = ActiveAccount;
         var selectedExternal = external;
+        bool allInboxes = folder == MailFolder.AllInboxes;
         if (selectedAccount == null || (append && (!MoreButton.IsEnabled || messages.Count == 0))) return;
+        if (retryFailed && (!allInboxes || unifiedInbox == null || listLoad != null)) return;
+        bool keepLoaded = append || retryFailed;
         listLoad?.Cancel();
         int request = ++listRequest;
-        bool allInboxes = folder == MailFolder.AllInboxes;
         SyncUnreadFilter();
         bool onlyUnread = unreadOnly;
         MailboxStatus.ToolTip = null;
-        ClearSearchButton.Visibility = search.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        SearchFieldBox.IsEnabled = folder != MailFolder.Drafts;
-        SearchHint.Text = folder == MailFolder.Drafts ? "搜索本机草稿主题"
-            : allInboxes ? "搜索所有收件箱"
-            : selectedExternal != null ? "搜索当前邮箱文件夹" : "搜索收件箱和已发送";
-        if (!append)
+        var query = new MailboxQuery(folder, search, searchField, onlyUnread);
+        UpdateClearSearch();
+        SearchFieldBox.Visibility = folder == MailFolder.Drafts ? Visibility.Collapsed : Visibility.Visible;
+        SearchHint.Text = query.Hint(selectedExternal != null);
+        SearchInput.ToolTip = SearchHint.Text + "（Ctrl+F，Esc 清除）";
+        AutomationProperties.SetName(SearchInput, SearchHint.Text);
+        OpenMessageButton.Content = folder == MailFolder.Drafts ? "继续编辑" : "新窗口打开";
+        if (!keepLoaded)
         {
             ShowInboxRetry(null);
             unifiedInbox = allInboxes
                 ? new UnifiedInbox(api, linkedMailboxes.Values.Select(linked => linked.Source)
-                    .Prepend(new MailboxSource(account!)), search, searchField, onlyUnread)
+                    .Prepend(new MailboxSource(account!)), query)
                 : null;
         }
         var combined = unifiedInbox;
         if (folder == MailFolder.Drafts)
         {
-            ShowDrafts(selectedAccount);
+            await LoadDraftsAsync(selectedAccount, query.Text, request);
             return;
         }
         using var loading = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
@@ -377,9 +437,9 @@ public partial class MailWindow : Window
         Messages.SelectionMode = SelectionMode.Extended;
         Messages.ItemsSource = messages;
         var previous = append ? messages[^1] : null;
-        long cursor = previous?.EmailId ?? 0;
         MoreButton.IsEnabled = false;
-        if (!append)
+        RetryInboxButton.IsEnabled = false;
+        if (!keepLoaded)
         {
             messages.Clear();
             hasMore = false;
@@ -389,21 +449,22 @@ public partial class MailWindow : Window
         bool isSearch = search.Length > 0;
         FolderTitle.Text = isSearch ? "搜索结果" : folder switch
         {
-            MailFolder.Sent => "已发送", MailFolder.Starred => "星标邮件", MailFolder.AllInboxes => "所有收件箱", _ => "收件箱"
+            MailFolder.Sent => "已发送", MailFolder.Starred => StarTabLabel.Text, MailFolder.AllInboxes => "所有收件箱", _ => "收件箱"
         };
-        MailboxStatus.Text = onlyUnread ? "正在查找未读邮件…" : "正在读取邮件…";
+        MailboxStatus.Text = retryFailed ? "正在重试暂不可用的邮箱…" : onlyUnread ? "正在查找未读邮件…" : "正在读取邮件…";
         try
         {
-            var grouped = combined == null ? null : await combined.ReadPageAsync(loading.Token);
-            var page = grouped?.Mail ?? (selectedExternal != null
-                ? await selectedExternal.ListAsync(folder, previous, search, searchField, loading.Token, onlyUnread)
-                : onlyUnread
-                ? await api.ListUnreadAsync(selectedAccount, cursor, search, searchField, loading.Token)
-                : isSearch
-                ? await api.SearchAllAsync(selectedAccount, search, searchField, cursor, loading.Token)
-                : await api.ListAsync(selectedAccount, folder, cursor, loading.Token));
+            var grouped = combined == null ? null : retryFailed
+                ? await combined.RetryFailedAsync(loading.Token)
+                : await combined.ReadPageAsync(loading.Token);
+            var page = grouped?.Mail ?? await query.ReadAsync(api, new MailboxSource(selectedAccount, selectedExternal),
+                previous, loading.Token);
             if (closed || listRequest != request) return;
-            foreach (var message in page.List) messages.Add(message);
+            foreach (var message in page.List)
+            {
+                if (allInboxes) InsertUnifiedMessage(message);
+                else messages.Add(message);
+            }
             hasMore = page.HasMore ?? (page.Total is int total
                 ? page.List.Length > 0 && messages.Count < total
                 : page.List.Length == MailApi.PageSize);
@@ -435,8 +496,22 @@ public partial class MailWindow : Window
             {
                 MoreButton.Visibility = hasMore ? Visibility.Visible : Visibility.Collapsed;
                 MoreButton.IsEnabled = true;
+                RetryInboxButton.IsEnabled = true;
             }
         }
+    }
+
+    private void InsertUnifiedMessage(MailMessage message)
+    {
+        var timestamp = message.TimestampUtc;
+        int first = 0, last = messages.Count;
+        while (first < last)
+        {
+            int middle = first + (last - first) / 2;
+            if (messages[middle].TimestampUtc >= timestamp) first = middle + 1;
+            else last = middle;
+        }
+        messages.Insert(first, message);
     }
 
     private void ShowInboxRetry(MailboxLoadError[]? issues)
@@ -455,28 +530,40 @@ public partial class MailWindow : Window
         RetryInboxButton.Visibility = Visibility.Visible;
     }
 
-    private void ShowDrafts(MailAccount selectedAccount)
+    private async Task LoadDraftsAsync(MailAccount selectedAccount, string keyword, int request)
     {
+        using var loading = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+        listLoad = loading;
+        var selectedId = (SingleSelection as MailDraft)?.Id;
         FolderTitle.Text = "草稿箱";
+        hasMore = false;
         MoreButton.Visibility = Visibility.Collapsed;
         Messages.ItemsSource = null;
         Messages.SelectionMode = SelectionMode.Single;
         TotalLabel.Text = "";
         EmptyList.Visibility = Visibility.Collapsed;
+        MailboxStatus.Text = "正在读取本机草稿…";
         try
         {
             int unreadable = 0;
-            var list = draftStore.List(selectedAccount, () => unreadable++)
-                .Where(draft => draft.SubjectLine.Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var list = await Task.Run(() => draftStore.Search(selectedAccount, keyword, () => unreadable++, loading.Token),
+                loading.Token);
+            if (closed || loading.IsCancellationRequested || listRequest != request) return;
             Messages.ItemsSource = list;
-            TotalLabel.Text = $"{list.Length} 封";
-            EmptyList.Text = search.Length == 0 ? "当前没有草稿" : "没有匹配的草稿";
-            EmptyList.Visibility = list.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (selectedId != null) Messages.SelectedItem = list.FirstOrDefault(draft => draft.Id == selectedId);
+            TotalLabel.Text = $"{list.Count} 封";
+            EmptyList.Text = keyword.Length == 0 ? "当前没有草稿" : "没有匹配的草稿";
+            EmptyList.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MailboxStatus.Text = unreadable > 0 ? $"有 {unreadable} 封草稿无法读取。" : "草稿保存在此电脑";
         }
+        catch (OperationCanceledException) when (loading.IsCancellationRequested) { }
         catch (Exception error) when (DraftStore.IsStorageError(error))
         {
-            MailboxStatus.Text = "无法读取此电脑上的草稿。";
+            if (!closed && listRequest == request) MailboxStatus.Text = "无法读取此电脑上的草稿。";
+        }
+        finally
+        {
+            if (ReferenceEquals(listLoad, loading)) listLoad = null;
         }
     }
 
@@ -484,6 +571,7 @@ public partial class MailWindow : Window
     {
         messageLoad?.Cancel();
         openedMessage = null;
+        translationView?.SetMessage(null);
         var message = SingleSelection as MailMessage;
         UpdateStarButton();
         var draft = SingleSelection as MailDraft;
@@ -493,7 +581,11 @@ public partial class MailWindow : Window
         NoSelection.Visibility = hasSelection || multi ? Visibility.Collapsed : Visibility.Visible;
         BatchSelection.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
         BatchSelectionText.Text = multi ? $"已选择 {Messages.SelectedItems.Count} 封邮件" : "";
+        richReader.Show(null);
         DraftActions.Visibility = draft == null ? Visibility.Collapsed : Visibility.Visible;
+        DraftAttachments.Text = draft is { Files.Length: > 0 }
+            ? $"附件（{draft.Files.Length}）  " + string.Join("、", draft.Files.Select(file => file.Filename)) : "";
+        DraftAttachments.Visibility = DraftAttachments.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         ReaderMessageActions.Visibility = Visibility.Collapsed;
         if (draft != null)
         {
@@ -515,7 +607,8 @@ public partial class MailWindow : Window
         }
 
         var selectedExternal = ConnectionFor(message);
-        bool markOnPreview = !unreadOnly && !choosingMailRows;
+        bool markOnPreview = !unreadOnly && !choosingMailRows &&
+            (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0;
         if (selectedExternal != null || message.IsSummary)
         {
             using var read = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
@@ -523,7 +616,7 @@ public partial class MailWindow : Window
             messageLoad = read;
             var summary = message;
             Subject.Text = summary.SubjectLine;
-            Correspondent.Text = summary.Correspondent;
+            Correspondent.Text = summary.AddressLine;
             MessageDate.Text = summary.DateLabel;
             SetReadingMailbox(summary);
             MessageBody.Text = "正在读取正文…";
@@ -534,7 +627,7 @@ public partial class MailWindow : Window
                 message = selectedExternal != null
                     ? await selectedExternal.ReadAsync(summary, read.Token)
                     : await api.ReadSummaryAsync(CaptureSource(summary)!.Account, summary, read.Token);
-                if (closed || !ReferenceEquals(SingleSelection, summary)) return;
+                if (closed || !ReferenceEquals(messageLoad, read) || !ReferenceEquals(SingleSelection, summary)) return;
                 message.Source = summary.Source;
                 openedMessage = message;
                 DisplayMessage(message);
@@ -548,7 +641,7 @@ public partial class MailWindow : Window
             }
             catch (Exception error) when (ExternalMailErrors.IsExpected(error))
             {
-                if (!closed && ReferenceEquals(SingleSelection, summary))
+                if (!closed && ReferenceEquals(messageLoad, read) && ReferenceEquals(SingleSelection, summary))
                 {
                     if (selectedExternal == null && error is MailApiException { Code: 401 }) ShowRequestError(error);
                     else if (openedMessage == null) MessageBody.Text = ExternalMailErrors.Describe(error);
@@ -585,12 +678,12 @@ public partial class MailWindow : Window
         CopySenderButton.Visibility = message.Type == 0 && !string.IsNullOrWhiteSpace(message.SendEmail)
             ? Visibility.Visible : Visibility.Collapsed;
         Subject.Text = message.SubjectLine;
-        Correspondent.Text = message.Type == 1
-            ? $"收件人 {message.ToEmail}"
-            : $"发件人 {message.Correspondent}  {message.SendEmail}";
+        Correspondent.Text = message.AddressLine;
         MessageDate.Text = search.Length > 0 || folder == MailFolder.Starred
             ? $"{message.DateLabel}  ·  {message.FolderLabel}" : message.DateLabel;
         SetReadingMailbox(message);
+        richReader.Show(message);
+        translationView.SetMessage(message);
         MessageBody.Text = string.IsNullOrWhiteSpace(message.Body) ? "这封邮件没有可显示的文本正文。" : message.Body;
         MessageBody.ScrollToHome();
         var attachments = message.AttList?.Where(file => file.Type == 0).ToArray() ?? [];
@@ -600,6 +693,8 @@ public partial class MailWindow : Window
         AttachmentArea.Visibility = attachments.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         UpdateDesktopCommands();
     }
+
+    private async void TranslateMail_Click(object sender, RoutedEventArgs e) => await translationView.ToggleAsync();
 
     private void SetReadingMailbox(MailMessage? message)
     {
@@ -614,7 +709,6 @@ public partial class MailWindow : Window
     private void UpdateStarButton()
     {
         var message = SingleSelection as MailMessage;
-        StarButton.Visibility = ConnectionFor(message) == null ? Visibility.Visible : Visibility.Collapsed;
         StarButton.Content = message?.IsStarred == true ? "取消星标" : "加星标";
         StarButton.IsEnabled = message != null && !updatingStar;
         UpdateDesktopCommands();
@@ -622,35 +716,42 @@ public partial class MailWindow : Window
 
     private async void Star_Click(object sender, RoutedEventArgs e)
     {
-        if (account == null || updatingStar || SingleSelection is not MailMessage message || ConnectionFor(message) != null) return;
+        if (account == null || updatingStar || SingleSelection is not MailMessage message) return;
         var activeAccount = account;
+        var connection = ConnectionFor(message);
         bool starred = !message.IsStarred;
         updatingStar = true;
         UpdateStarButton();
         try
         {
-            await api.SetStarAsync(message.EmailId, starred, session.Token);
+            if (connection == null) await api.SetStarAsync(message.EmailId, starred, session.Token);
+            else await connection.SetStarAsync(message, starred, session.Token);
             if (closed || !ReferenceEquals(account, activeAccount)) return;
             message.IsStar = starred ? 1 : 0;
-            var current = messages.FirstOrDefault(row => row.EmailId == message.EmailId && ConnectionFor(row) == null);
+            var current = messages.FirstOrDefault(row => row.EmailId == message.EmailId &&
+                ReferenceEquals(ConnectionFor(row), connection) && row.ExternalFolder == message.ExternalFolder &&
+                row.ExternalUidValidity == message.ExternalUidValidity);
             if (current != null) current.IsStar = message.IsStar;
-            bool showsNeutbo = external == null || folder == MailFolder.AllInboxes;
-            if (showsNeutbo && (listLoad != null || (folder == MailFolder.Starred && search.Length == 0)))
+            if (ShowsConnection() && (listLoad != null || folder == MailFolder.Starred))
                 await LoadMessagesAsync(append: false);
-            if (!closed && ReferenceEquals(account, activeAccount) && (external == null || folder == MailFolder.AllInboxes))
+            if (!closed && ReferenceEquals(account, activeAccount) && ShowsConnection())
                 MailboxStatus.Text = starred ? "邮件已加星标" : "已取消星标";
         }
-        catch (Exception error) when (IsRequestError(error))
+        catch (Exception error) when (ExternalMailErrors.IsExpected(error))
         {
-            if (!closed && ReferenceEquals(account, activeAccount) &&
-                (error is MailApiException { Code: 401 } || external == null || folder == MailFolder.AllInboxes))
-                ShowRequestError(error);
+            if (!closed && ReferenceEquals(account, activeAccount))
+            {
+                if (connection == null && (error is MailApiException { Code: 401 } || ShowsConnection())) ShowRequestError(error);
+                else if (ShowsConnection()) MailboxStatus.Text = ExternalMailErrors.Describe(error);
+            }
         }
         finally
         {
             updatingStar = false;
             if (!closed) UpdateStarButton();
         }
+
+        bool ShowsConnection() => ReferenceEquals(external, connection) || folder == MailFolder.AllInboxes;
     }
 
     private void Attachments_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -752,7 +853,7 @@ public partial class MailWindow : Window
         if (SingleSelection is MailDraft draft) OpenComposer(draft);
     }
 
-    private void DeleteDraft_Click(object sender, RoutedEventArgs e)
+    private async void DeleteDraft_Click(object sender, RoutedEventArgs e)
     {
         if (ActiveAccount is not { } draftAccount || SingleSelection is not MailDraft draft) return;
         if (editors.TryGetValue(draft.Id, out var openDraft))
@@ -766,8 +867,7 @@ public partial class MailWindow : Window
         try
         {
             draftStore.Delete(draftAccount, draft.Id);
-            ShowDrafts(draftAccount);
-            MailboxStatus.Text = "草稿已删除";
+            await LoadMessagesAsync(append: false);
         }
         catch (Exception error) when (DraftStore.IsStorageError(error))
         {

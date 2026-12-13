@@ -6,16 +6,22 @@
         WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
         FontFamily="{StaticResource DesktopFont}" FontSize="14" Foreground="{StaticResource Ink}"
         Background="{StaticResource Surface}">
+  <Window.CommandBindings>
+    <CommandBinding Command="ApplicationCommands.Save" CanExecute="CanSaveDraft" Executed="SaveInPlace"/>
+  </Window.CommandBindings>
   <DockPanel>
     <Border DockPanel.Dock="Top" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}"
             BorderThickness="0,0,0,1" Padding="10,6">
       <DockPanel>
         <Button x:Name="CancelButton" DockPanel.Dock="Right" Style="{StaticResource CommandButton}" Content="关闭" Click="Close_Click"/>
-        <StackPanel Orientation="Horizontal">
+        <WrapPanel>
           <Button x:Name="SendButton" Content="发送邮件" Style="{StaticResource PrimaryButton}" Click="Send_Click" Margin="0,0,7,0"/>
           <Button x:Name="AddFileButton" Content="附加文件" Style="{StaticResource CommandButton}" Click="AddFiles_Click"/>
-          <Button x:Name="SaveDraftButton" Content="保存草稿" Style="{StaticResource CommandButton}" Click="SaveDraft_Click"/>
-        </StackPanel>
+          <Button x:Name="QuickSaveButton" Content="保存草稿" Style="{StaticResource CommandButton}"
+                  Command="ApplicationCommands.Save" ToolTip="保存在此电脑，继续写信（Ctrl+S）"
+                  AutomationProperties.AcceleratorKey="Ctrl+S"/>
+          <Button x:Name="SaveDraftButton" Content="保存并关闭" Style="{StaticResource CommandButton}" Click="SaveDraft_Click"/>
+        </WrapPanel>
       </DockPanel>
     </Border>
     <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="14,9,14,11">
