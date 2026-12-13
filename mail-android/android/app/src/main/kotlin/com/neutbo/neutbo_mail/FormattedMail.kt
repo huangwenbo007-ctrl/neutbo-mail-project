@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Canvas
+import android.net.ConnectivityManager
+import android.net.Network
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -39,6 +41,8 @@ private class FormattedMailView(
     private val container = FrameLayout(activity)
     private var closed = false
     private var lastHeight = 0
+    private val connectivity = activity.getSystemService(ConnectivityManager::class.java)
+    private var reconnect: ConnectivityManager.NetworkCallback? = null
     private val web = object : WebView(activity) {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -94,7 +98,13 @@ private class FormattedMailView(
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame && !closed) channel.invokeMethod("failed", null)
+                if (closed) return
+                if (request.isForMainFrame) {
+                    channel.invokeMethod("failed", null)
+                } else if (request.url.scheme == "https") {
+                    // The connection may have dropped after the document opened.
+                    deferImagesIfOffline()
+                }
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -109,10 +119,41 @@ private class FormattedMailView(
             } else if (closed || document.isNullOrBlank() || document.length > 1500000) {
                 result.error("reader", "Unable to display this message", null)
             } else {
+                if (document.contains("https://", ignoreCase = true)) deferImagesIfOffline()
                 web.loadDataWithBaseURL(null, document, "text/html", "UTF-8", null)
                 result.success(null)
             }
         }
+    }
+
+    private fun deferImagesIfOffline() {
+        val manager = connectivity ?: return
+        if (reconnect != null || closed) return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                web.post {
+                    if (closed || reconnect !== this) return@post
+                    stopWaitingForNetwork()
+                    // WebView fetches deferred images without reloading the mail or following links.
+                    web.settings.blockNetworkImage = false
+                }
+            }
+        }
+        try {
+            if (manager.activeNetwork != null) return
+            manager.registerDefaultNetworkCallback(callback)
+        } catch (_: RuntimeException) {
+            // If Android refuses a callback, leave normal WebView loading enabled.
+            return
+        }
+        reconnect = callback
+        web.settings.blockNetworkImage = true
+    }
+
+    private fun stopWaitingForNetwork() {
+        val callback = reconnect ?: return
+        reconnect = null
+        connectivity?.unregisterNetworkCallback(callback)
     }
 
     override fun getView() = container
@@ -120,6 +161,7 @@ private class FormattedMailView(
     override fun dispose() {
         if (closed) return
         closed = true
+        stopWaitingForNetwork()
         channel.setMethodCallHandler(null)
         container.removeView(web)
         web.destroy()
